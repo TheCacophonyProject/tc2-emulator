@@ -10,7 +10,7 @@ $(IMAGES)/id_ed25519:
 	mkdir -p $(IMAGES)
 	ssh-keygen -t ed25519 -N '' -C tc2-emulator -f $@
 
-$(IMAGES)/base.qcow2: $(SRC_IMG) $(IMAGES)/id_ed25519 scripts/prepare-image.sh scripts/guest-setup.sh builder/Dockerfile $(wildcard guest/*/*) $(wildcard guest/salt/fakebin/*)
+$(IMAGES)/base.qcow2: $(SRC_IMG) $(IMAGES)/id_ed25519 scripts/prepare-image.sh scripts/guest-setup.sh builder/Dockerfile $(wildcard guest/*/*) $(wildcard guest/*/*/*) $(wildcard guest/salt/fakebin/*)
 	docker build -t tc2-emulator-builder builder
 	docker run --rm --privileged -v /dev:/dev -v $(CURDIR):/work -w /work \
 		-e HOST_UID=$(shell id -u) -e HOST_GID=$(shell id -g) \
@@ -29,9 +29,9 @@ $(IMAGES)/real_ed25519:
 real-device.conf:
 	@echo "Copy real-device.conf.example to real-device.conf and fill it in." >&2; false
 
-REAL_BINS := $(addprefix build/guest/,managementd tc2-agent tc2-rp2040-logs tc2-hat-controller device-register cacophony-config-utils tc2-tzlookup event-reporter-tools)
+REAL_BINS := $(addprefix build/guest/,managementd tc2-agent tc2-rp2040-logs tc2-hat-controller device-register tc2-tzlookup)
 
-$(IMAGES)/tc2-real.img: $(SRC_IMG) $(IMAGES)/real_ed25519 real-device.conf scripts/prepare-image.sh scripts/guest-setup.sh builder/Dockerfile $(wildcard guest/*/*) $(wildcard guest/salt/fakebin/*) $(REAL_BINS)
+$(IMAGES)/tc2-real.img: $(SRC_IMG) $(IMAGES)/real_ed25519 real-device.conf scripts/prepare-image.sh scripts/guest-setup.sh builder/Dockerfile $(wildcard guest/*/*) $(wildcard guest/*/*/*) $(wildcard guest/salt/fakebin/*) $(REAL_BINS)
 	docker build -t tc2-emulator-builder builder
 	docker run --rm --privileged -v /dev:/dev -v $(CURDIR):/work -w /work \
 		-e HOST_UID=$(shell id -u) -e HOST_GID=$(shell id -g) -e REAL_CONF=/work/real-device.conf \
@@ -111,32 +111,14 @@ build/guest/tc2-hat-controller: scripts/build-tc2-hat-controller.sh guest/versio
 		golang:1.25-bookworm /src/scripts/build-tc2-hat-controller.sh /src/target/docker/tc2-hat-controller
 	$(INSTALL) -D -t build/guest target/docker/tc2-hat-controller
 
-# Released event-reporter (event-reporter-tools, which also runs service-watcher) with
-# guest/patches applied, until they're upstream. Installed over the package's
-# /usr/bin/event-reporter-tools (which event-reporter, service-watcher and version-reporter
-# run) in the real image; or on a device with scripts/install-replace.sh or scp.
-build/guest/event-reporter-tools: scripts/build-event-reporter.sh guest/versions/packages.txt $(wildcard guest/patches/event-reporter/*) | stubs-builder
-	docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -e HOME=/tmp \
-		-e GOCACHE=/src/target/docker/go-cache -e GOMODCACHE=/src/target/docker/go-mod \
-		golang:1.25-bookworm /src/scripts/build-event-reporter.sh /src/target/docker/event-reporter-tools
-	$(INSTALL) -D -t build/guest target/docker/event-reporter-tools
-
-# Released go-config with guest/patches applied, for cacophony-config-sync, until
-# they're upstream.
-stubs: build/guest/cacophony-config-utils
-build/guest/cacophony-config-utils: scripts/build-go-config.sh guest/versions/packages.txt $(wildcard guest/patches/go-config/*) | stubs-builder
-	docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -e HOME=/tmp \
-		-e GOCACHE=/src/target/docker/go-cache -e GOMODCACHE=/src/target/docker/go-mod \
-		golang:1.25-bookworm /src/scripts/build-go-config.sh /src/target/docker/cacophony-config-utils
-	$(INSTALL) -D -t build/guest target/docker/cacophony-config-utils
-
-# Released managementd with guest/patches applied, built against the patched
-# go-config above, so that it handles the config it adds, as for Sidekick, and
-# the patched go-api, which writes the config when managementd reregisters.
+# managementd, built from the pinned management-interface release (MANAGEMENT_INTERFACE_REF in the
+# environment builds another branch, tag or commit), against go-config at the
+# pinned cacophony-config version (managementd's own go.mod has an older one) so that it
+# handles the trap settings, as for Sidekick.
 stubs: build/guest/managementd
-build/guest/managementd: scripts/build-managementd.sh guest/versions/packages.txt $(wildcard guest/patches/go-config/*) $(wildcard guest/patches/go-api/*) $(wildcard guest/patches/management-interface/*) | stubs-builder
+build/guest/managementd: scripts/build-managementd.sh guest/versions/packages.txt | stubs-builder
 	docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -e HOME=/tmp \
-		-e npm_config_cache=/src/target/docker/npm-cache \
+		-e npm_config_cache=/src/target/docker/npm-cache -e MANAGEMENT_INTERFACE_REF \
 		node:24-bookworm /src/scripts/build-managementd.sh ts /src/target/docker/managementd-src
 	docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -e HOME=/tmp \
 		-e GOCACHE=/src/target/docker/go-cache -e GOMODCACHE=/src/target/docker/go-mod \
@@ -144,11 +126,9 @@ build/guest/managementd: scripts/build-managementd.sh guest/versions/packages.tx
 		golang:1.25-bookworm /src/scripts/build-managementd.sh go /src/target/docker/managementd-src /src/target/docker/managementd
 	$(INSTALL) -D -t build/guest target/docker/managementd
 
-# Released device-register with guest/patches applied, built against the patched
-# go-api, so that it starts the services that need a registered device rather
-# than rebooting, until they're upstream.
+# The pinned release of device-register.
 stubs: build/guest/device-register
-build/guest/device-register: scripts/build-device-register.sh guest/versions/packages.txt $(wildcard guest/patches/go-api/*) $(wildcard guest/patches/device-register/*) | stubs-builder
+build/guest/device-register: scripts/build-device-register.sh guest/versions/packages.txt | stubs-builder
 	docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -e HOME=/tmp \
 		-e GOCACHE=/src/target/docker/go-cache -e GOMODCACHE=/src/target/docker/go-mod \
 		-e GOFLAGS=-buildvcs=false \

@@ -13,9 +13,8 @@
 //! low power off and instant classify on. Tests here describe behaviour that is arguably
 //! a gap, and say so; if they fail after a deliberate change, update them.
 //!
-//! The sync tests need the API to accept `instantClassify`
-//! (upstream-patches/cacophony-web/0002) and go-config with
-//! guest/patches/go-config/0009 (built into the emulator by `make stubs`).
+//! The sync tests need go-config with guest/patches/go-config/0009 (built into the
+//! emulator by `make stubs`).
 //!
 //! Needs a freshly started emulator and the Cacophony API; run with `make e2e`.
 

@@ -1,10 +1,10 @@
 # test.tc2 from salt-version-info, updated 2026-11-16T21:46:25.820Z.
 # Regenerate with scripts/update-versions.sh.
-cacophony-config 1.36.0
+cacophony-config 1.37.0
 classifier-pipeline 0.0.76
-device-register 1.7.1
-event-reporter 3.14.0
-management-interface 1.51.8
+device-register 1.8.0
+event-reporter 3.15.0
+management-interface 1.52.0
 modemd 1.18.1
 rpi-net-manager 0.8.0
 salt-updater 0.10.1

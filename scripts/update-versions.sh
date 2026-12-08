@@ -13,6 +13,8 @@ set -euo pipefail
 CHANNEL=${1:-test}
 URL=https://raw.githubusercontent.com/TheCacophonyProject/salt-version-info/main/salt-version-info.json
 OUT=$(dirname "$0")/../guest/versions/packages.txt
+# Versions pinned ahead of the channel, see the file.
+OVERRIDES=$(dirname "$0")/../guest/versions/overrides.txt
 SALTOPS_OUT=$(dirname "$0")/../guest/versions/saltops.txt
 
 curl -sfL "$URL" > "$OUT.json"
@@ -33,12 +35,17 @@ import json, sys
 channel = sys.argv[1]
 info = json.load(open(sys.argv[2]))
 versions = info[channel]["tc2"]
+overrides = {}
+for line in open(sys.argv[3]):
+    line = line.split("#")[0].split()
+    if line:
+        overrides[line[0]] = line[1]
 print("# %s.tc2 from salt-version-info, updated %s." % (channel, info["updated"]))
-print("# Regenerate with scripts/update-versions.sh.")
-for package, version in sorted(versions.items()):
+print("# Regenerate with scripts/update-versions.sh. Versions in overrides.txt replace the channel'"'"'s.")
+for package, version in sorted({**versions, **overrides}.items()):
     if package != "commitDate":
         print(package, version)
-' "$CHANNEL" "$OUT.json" > "$OUT.tmp"
+' "$CHANNEL" "$OUT.json" "$OVERRIDES" > "$OUT.tmp"
 rm "$OUT.json"
 mv "$OUT.tmp" "$OUT"
 cat "$OUT" "$SALTOPS_OUT"

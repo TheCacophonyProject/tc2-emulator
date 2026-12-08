@@ -1,0 +1,20 @@
+# Versions pinned ahead of the salt channel, applied over it by scripts/update-versions.sh.
+# Remove an entry once the channel has that version or a newer one.
+#
+# cacophony-config (go-config) v1.37.0 has the patches the emulator used to carry in
+# guest/patches/go-config (and the xz deb and skip-until-registered unit changes), but isn't
+# in a salt channel yet: that waits for the other upstream changes to be released.
+cacophony-config 1.37.0
+#
+# device-register v1.8.0 has the changes the emulator used to carry (--start-services, go-api's
+# hostname handling), but isn't in a salt channel yet.
+device-register 1.8.0
+#
+# management-interface v1.52.0 has the changes the emulator used to build managementd from a
+# branch for (socket activation with idle exit, the trap section, embedded assets, xz deb), but
+# isn't in a salt channel yet.
+management-interface 1.52.0
+#
+# event-reporter v3.15.0 has the changes the emulator used to carry (service-watcher asks
+# systemd whether a unit failed, xz deb), but isn't in a salt channel yet.
+event-reporter 3.15.0

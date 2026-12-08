@@ -3,8 +3,6 @@
 //! portal edits them. Whichever side changed a section last wins.
 //!
 //! Needs a freshly started emulator and the Cacophony API; run with `make e2e`.
-//! The trap tests need the API with species confidences in its trap settings
-//! (upstream-patches/cacophony-web).
 //!
 //! The emulator runs cacophony-config-sync with fixes from guest/patches/go-config,
 //! and managementd built against them. Without them: after Sidekick reregisters

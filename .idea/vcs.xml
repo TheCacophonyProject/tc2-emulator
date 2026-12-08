@@ -3,6 +3,7 @@
   <component name="VcsDirectoryMappings">
     <mapping directory="" vcs="Git" />
     <mapping directory="$PROJECT_DIR$" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/upstream/attiny1616" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/upstream/cacophony-web" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/upstream/classifier-pipeline" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/upstream/device-register" vcs="Git" />

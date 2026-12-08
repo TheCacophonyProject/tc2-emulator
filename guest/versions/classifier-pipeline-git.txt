@@ -1,0 +1,5 @@
+# Install classifier-pipeline from this commit instead of the PyPI version in packages.txt
+# (scripts/guest-setup.sh). Needed until a pi release has these changes: the emulator relies on
+# them (and no longer carries them as patches). Delete this file once packages.txt pins that release.
+# Branch classifier-startup-improvements (the guest patches, upstreamed, plus review changes and the wake-hold fix).
+27834513fe5c5e31b3259b2b47eea8c1e6a9bfdc

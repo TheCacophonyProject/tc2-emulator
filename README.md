@@ -87,7 +87,7 @@ flowchart LR
     crates["crates/ Rust workspace"] --> stubs["make stubs<br/>stubs-builder container"]
     versions["guest/versions/packages.txt, saltops.txt<br/>salt's released versions and states"] --> image
     versions --> stubs
-    hatsrc["tc2-agent, tc2-hat-controller, go-config<br/>+ guest/patches"] --> stubs
+    hatsrc["tc2-agent, tc2-hat-controller<br/>+ guest/patches"] --> stubs
     fixtures["fixtures/*.cptv<br/>fetched, not committed"] --> stubs
     stubs --> build[("build/guest: aarch64, shared over 9p<br/>build/host: Docker host's arch")]
 ```
@@ -330,15 +330,12 @@ version in `guest/versions/packages.txt`, so it matches the rest of the image:
   periph's sysfs GPIO driver can't set pulls. Its version reports as `<version>+tc2-emu`.
   It's built with the ATtiny firmware version its release workflow sets, which
   `tc2-emu-hw` must report (`FIRMWARE_VERSION` in `attiny.rs`).
-- `go-config`, for `cacophony-config-sync`: when the device in the config file
-  changes, as reregistering through Sidekick does, authenticate as the new device.
-  Otherwise it carries on syncing settings with the old one until it restarts.
-- `device-register` (`scripts/build-device-register.sh`), with `go-api`: after
+- `device-register` (`scripts/build-device-register.sh`, v1.8.0, ahead of the salt channel via `guest/versions/overrides.txt`): after
   registering, `--start-services` starts what a reboot would, rather than
   rebooting. That's the services systemd skipped at boot because the device wasn't
   registered (they need `/etc/salt/minion_id`), and those waiting to restart after
   failing for that reason, such as `cacophony-config-sync`. Meanwhile it sets the
-  salt grains (`salt-call --local`), which go-api can't for a new device, as it
+  salt grains (`salt-call --local`), which go-api can't set for a new device, as it
   tries before there's a minion ID; salt-minion and salt-updater start once
   they're set. go-api sets the running
   hostname and restarts avahi-daemon so mDNS advertises the new name, which also
@@ -352,9 +349,9 @@ do), then uses managementd's HTTP API as Sidekick or the web UI would.
 `new_device_setup` checks a new device registers into `new`, can be moved and
 renamed into the user's group, and that a test recording reaches the API.
 `config_sync` checks cacophony-config-sync carries the power mode, recording window
-and audio recording mode from the web portal to the device and back. It needs the
-`go-config` patch above: without it, the sync still uses the old device's
-credentials after reregistering. The tests share the one device, so `make e2e`
+and audio recording mode from the web portal to the device and back. It needs
+go-config v1.37.0 or later (pinned in `guest/versions/overrides.txt` until a salt
+channel has it): older ones keep using the old device's credentials after reregistering. The tests share the one device, so `make e2e`
 runs them in turn, `new_device_setup` first (`E2E_TESTS` in the Makefile).
 
 `medium_power` covers medium power mode end to end: the device is set to low power with instant

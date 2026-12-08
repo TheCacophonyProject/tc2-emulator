@@ -1,0 +1,2 @@
+#!/bin/sh
+exec ssh -i /Users/jon/Dev/Cacophony/tc2-emulator/images/id_ed25519 -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR pi@localhost "$@"

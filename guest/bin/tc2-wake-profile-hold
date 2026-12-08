@@ -1,0 +1,46 @@
+#!/bin/sh
+# Medium power wake profile. Runs as ExecStartPre= of NetworkManager.service (a drop-in salt installs with this, in
+# tc2/thermal-recorder-py). On a boot of a device configured for medium power mode (use-low-power-mode +
+# instant-classify in [thermal-recorder]), hold the network, and everything ordered after network.target, until
+# thermal-recorder-py releases it or the uptime deadline passes, so the classifier gets the CPU while the Pi boots
+# for a recording. Does nothing on any other boot. Never fails: a unit failing to start is worse than no hold.
+#
+# The hold is on config alone. The ATtiny's RECORDING bit (register 7, bit 2: a recording is in progress right now)
+# is only read and logged, because it clears when the recording ends and says nothing about why the Pi was woken.
+#
+# Release: /run/tc2/wake-hold-release, created by classifier-pipeline (mediumpower/wakehold.py) after its first
+# prediction, when a recording ends without one, when it isn't classifying or isn't in medium power (e.g. outside
+# the recording window), or when medium power stops. A wake with no recording never releases it, so waits for the
+# deadline.
+# Env: TC2_HOLD_DEADLINE (uptime seconds, default 30), TC2_HOLD_EARLY_BOOT (only act in the first N uptime seconds,
+# default 60), TC2_HOLD_CONFIG (config path), TC2_HOLD_FLAG (release path).
+FLAG=${TC2_HOLD_FLAG:-/run/tc2/wake-hold-release}
+DEADLINE=${TC2_HOLD_DEADLINE:-30}
+EARLY_BOOT=${TC2_HOLD_EARLY_BOOT:-60}
+CONFIG=${TC2_HOLD_CONFIG:-/etc/cacophony/config.toml}
+say() { echo "tc2-wake-profile-hold: $* (uptime $(cut -d' ' -f1 /proc/uptime))"; }
+up_ds() { awk '{printf "%d", $1 * 10}' /proc/uptime; }
+
+# Only early in boot, so a later restart of NetworkManager is never held.
+[ "$(up_ds)" -lt $((EARLY_BOOT * 10)) ] || exit 0
+[ -e "$FLAG" ] && { say "flag already present, not holding"; exit 0; }
+
+conf_true() {  # key in [thermal-recorder], default false
+    awk -v k="$1" '/^\[/ { s = ($0 == "[thermal-recorder]") } s { x = $0; gsub(/[ \t]/, "", x); split(x, a, "="); if (a[1] == k) v = a[2] } END { print v }' "$CONFIG" 2>/dev/null
+}
+[ "$(conf_true use-low-power-mode)" = true ] && [ "$(conf_true instant-classify)" = true ] || { say "not medium power mode, not holding"; exit 0; }
+
+mkdir -p "$(dirname "$FLAG")"
+say "medium power mode: holding until $FLAG or uptime ${DEADLINE}s"
+state=
+while [ ! -e "$FLAG" ] && [ "$(up_ds)" -lt $((DEADLINE * 10)) ]; do
+    if [ -z "$state" ]; then
+        # Diagnostic only: ATtiny register 7 via the i2c D-Bus service (Tx(0x25, [7, crc16], 3 bytes back, 1000ms);
+        # the reply is "ay 3 <state> <crc> <crc>"). Bit 2 = RECORDING.
+        out=$(busctl --system call org.cacophony.i2c /org/cacophony/i2c org.cacophony.i2c Tx yayii 0x25 3 7 188 123 3 1000 2>/dev/null)
+        case "$out" in "ay 3 "*) set -- $out; state=$3; say "ATtiny state $state (RECORDING bit $(( (state >> 2) & 1 )))" ;; esac
+    fi
+    sleep 0.2
+done
+if [ -e "$FLAG" ]; then say "released by thermal-recorder-py"; else say "released: deadline"; fi
+exit 0

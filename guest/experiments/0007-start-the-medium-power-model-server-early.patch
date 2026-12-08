@@ -1,0 +1,107 @@
+diff --git a/src/piclassifier/__init__.py b/src/piclassifier/__init__.py
+--- a/src/piclassifier/__init__.py
++++ b/src/piclassifier/__init__.py
+@@ -1,3 +1,44 @@
++# Where the medium power model is, as in mediumpower.MODEL_PATH (not imported: that's the heavy
++# module the early start is for).
++MEDIUM_POWER_MODEL_PATH = "/home/pi/tflite/converted_model.tflite"
++
++
++def _medium_power_model_server_main():
++    from piclassifier.servemodel import main
++
++    main(warmup=False, model_file=MEDIUM_POWER_MODEL_PATH)
++
++
++def _start_medium_power_model_server():
++    import multiprocessing
++
++    # Daemonic, so that this process leaving doesn't wait for it, as it would for a child
++    # that wasn't. mediumpower stops it when it's done with it.
++    process = multiprocessing.Process(target=_medium_power_model_server_main, daemon=True)
++    process.start()
++    return process
++
++
++def _stop_process(pid):
++    import logging
++
++    from piclassifier.utils import kill_process_with_timeout
++
++    try:
++        import psutil
++
++        if psutil.pid_exists(pid):
++
++            class _Pid:
++                pass
++
++            process = _Pid()
++            process.pid = pid
++            kill_process_with_timeout(process)
++    except Exception:
++        logging.error("Couldn't stop the model server %s", pid, exc_info=True)
++
++
+ def pi_classify():
+     from config.thermalconfig import ThermalConfig
+     from piclassifier.monitorconfig import config_mtime
+@@ -12,9 +53,23 @@
+         and thermal_config.recorder.instant_classify
+         and thermal_config.recorder.rec_window.inside_window()
+     ):
+-        from mediumpower.mediumpower import main
++        # The model server takes longer to be ready than anything else the first classification
++        # waits on (about 10s on a Pi Zero 2 W at boot, most of it its own imports), and
++        # mediumpower only started it after its own imports. Start it now, so the two
++        # overlap. No threads exist yet, so forking here is safe.
++        early_server = (
++            _start_medium_power_model_server()
++            if thermal_config.base_motion.run_classifier
++            else None
++        )
++        import mediumpower.mediumpower as medium_power
+ 
+-        parse_file, restart_pending = main(thermal_config)
++        medium_power.EARLY_CLASSIFIER_PID = early_server.pid if early_server else None
++        try:
++            parse_file, restart_pending = medium_power.main(thermal_config)
++        finally:
++            if early_server is not None:
++                _stop_process(early_server.pid)
+         if not parse_file and restart_pending:
+             return
+         # It has watched the config since, and reloaded it when it went idle.
+diff --git a/src/mediumpower/mediumpower.py b/src/mediumpower/mediumpower.py
+--- a/src/mediumpower/mediumpower.py
++++ b/src/mediumpower/mediumpower.py
+@@ -1198,9 +1198,29 @@
+     from piclassifier.servemodel import main
+ 
+     main(warmup=False, model_file=MODEL_PATH)
++
++
++# The model server piclassifier.pi_classify started before this module was imported, if it did.
++EARLY_CLASSIFIER_PID = None
++
++
++class _RunningProcess:
++    """Stands in for the Process of a model server started by someone else: all that's done
++    with it is to stop it, by its pid."""
++
++    def __init__(self, pid):
++        self.pid = pid
+ 
+ 
+ def run_classifier_process():
++    global EARLY_CLASSIFIER_PID
++    early_pid, EARLY_CLASSIFIER_PID = EARLY_CLASSIFIER_PID, None
++    if early_pid is not None:
++        import psutil
++
++        if psutil.pid_exists(early_pid):
++            logging.info("Using the model server started early, %s", early_pid)
++            return _RunningProcess(early_pid)
+     p_processor = Process(
+         target=_classifier_main,
+         args=(),

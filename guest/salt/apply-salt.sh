@@ -9,7 +9,9 @@
 # that need it. States that can't have their effect there are listed in
 # expected-failures.txt; anything else failing, or a package state having to
 # change a version (packages.txt and the pinned saltops commit have drifted
-# apart), fails the build.
+# apart), fails the build. Packages in guest/versions/overrides.txt are the
+# exception: they're pinned ahead of the saltops commit, so its package state
+# does change them, and guest-setup.sh puts them back afterwards.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -65,12 +67,18 @@ export SALT_RESULT=$WORK/result.json
 /usr/bin/salt-call --local -c "$WORK/conf" state.highstate "exclude=$EXCLUDE" \
     --out=json --out-file="$SALT_RESULT" || true
 
-python3 - "$SALT_RESULT" "$HERE/expected-failures.txt" <<'EOP'
+python3 - "$SALT_RESULT" "$HERE/expected-failures.txt" "$HERE/../versions/overrides.txt" <<'EOP'
 import json, sys
 
 result = json.load(open(sys.argv[1]))["local"]
 expected = [l.split("#")[0].strip() for l in open(sys.argv[2])]
 expected = {e for e in expected if e}
+# The salt package states are named by repo, which go-config's package isn't.
+overridden = set()
+for line in open(sys.argv[3]):
+    line = line.split("#")[0].split()
+    if line:
+        overridden.add("go-config" if line[0] == "cacophony-config" else line[0])
 if isinstance(result, list):
     sys.exit("highstate failed to render:\n" + "\n".join(result))
 
@@ -82,7 +90,7 @@ for key, state in sorted(result.items(), key=lambda kv: kv[1]["__run_num__"]):
         failed.append((label, state.get("comment", "").strip().splitlines()[:1]))
     if state["changes"]:
         changed.append(label)
-        if module == "cacophony" and fun.startswith("pkg_installed"):
+        if module == "cacophony" and fun.startswith("pkg_installed") and name.split()[0] not in overridden:
             drifted.append(label)
 print("== states that changed something (%d of %d):" % (len(changed), len(result)))
 for c in changed:

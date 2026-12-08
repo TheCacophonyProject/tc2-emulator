@@ -112,24 +112,11 @@ rm -rf /tmp/gpio-mockup-build /tmp/packages-before /tmp/packages-after
 apt-get clean
 fi
 
-# Update the Cacophony software to the versions salt deploys, pinned in
-# guest/versions/packages.txt, as saltops' cacophony.pkg_installed_from_github and
-# pkg_installed_from_pypi states do: release debs installed with dpkg, and
-# classifier-pipeline from PyPI into its venv.
-while read -r pkg version; do
-    case $pkg in
-    '' | '#'*) continue ;;
-    classifier-pipeline)
-        /home/pi/.venv/classifier/bin/python3 -m pip install --no-cache-dir "$pkg==$version"
-        # guest/patches/classifier-pipeline, from the repo's src/ to the installed package.
-        for patch in /tmp/tc2-emu-guest/patches/classifier-pipeline/*.patch; do
-            patch -p2 -d /home/pi/.venv/classifier/lib/python3.11/site-packages < "$patch"
-        done
-        continue
-        ;;
-    esac
+# Installs a release deb at the version, unless that's what is installed.
+install_release_deb() {
+    local pkg=$1 version=$2 installed repo placeholder_minion_id
     installed=$(dpkg-query -W -f '${Version}' "$pkg" 2>/dev/null | tr '~' '-' || true)
-    [[ $installed == "$version" ]] && continue
+    [[ $installed == "$version" ]] && return 0
     # Each package is released from the repo of the same name, but for go-config.
     repo=$pkg
     [[ $pkg == cacophony-config ]] && repo=go-config
@@ -146,6 +133,24 @@ while read -r pkg version; do
     dpkg -i "/tmp/$pkg.deb"
     [[ -n $placeholder_minion_id ]] && rm /etc/salt/minion_id
     rm "/tmp/$pkg.deb"
+}
+
+# Update the Cacophony software to the versions salt deploys, pinned in
+# guest/versions/packages.txt, as saltops' cacophony.pkg_installed_from_github and
+# pkg_installed_from_pypi states do: release debs installed with dpkg, and
+# classifier-pipeline from PyPI into its venv.
+# guest/versions/classifier-pipeline-git.txt, if present, names a classifier-pipeline commit to
+# install instead (after salt, below), to test an upstream branch before it's released.
+classifier_commit=$(grep -v '^#' /tmp/tc2-emu-guest/versions/classifier-pipeline-git.txt 2>/dev/null | head -1)
+while read -r pkg version; do
+    case $pkg in
+    '' | '#'*) continue ;;
+    classifier-pipeline)
+        /home/pi/.venv/classifier/bin/python3 -m pip install --no-cache-dir "$pkg==$version"
+        continue
+        ;;
+    esac
+    install_release_deb "$pkg" "$version"
 done < /tmp/tc2-emu-guest/versions/packages.txt
 
 # The rest of what salt deploys that the older image doesn't have yet: a highstate
@@ -153,6 +158,20 @@ done < /tmp/tc2-emu-guest/versions/packages.txt
 # guest/salt/apply-salt.sh. The Cacophony packages are already the pinned versions
 # from above, so this is files, models and service enablement.
 /tmp/tc2-emu-guest/salt/apply-salt.sh
+# The highstate installs the versions saltops pins, which the overrides are ahead of
+# (guest/versions/overrides.txt), so put those back.
+while read -r pkg version; do
+    case $pkg in
+    '' | '#'*) continue ;;
+    esac
+    install_release_deb "$pkg" "$version"
+done < /tmp/tc2-emu-guest/versions/overrides.txt
+# Salt installs the PyPI version it pins, so the commit goes in after it. Its dependencies are
+# left as the PyPI version's.
+if [[ -n $classifier_commit ]]; then
+    /home/pi/.venv/classifier/bin/python3 -m pip install --no-cache-dir --force-reinstall --no-deps \
+        "git+https://github.com/TheCacophonyProject/classifier-pipeline.git@$classifier_commit"
+fi
 
 # thermal-recorder-py starts as soon as it can: after the root filesystem is writable, not
 # after local-fs.target (active ~8.8s into boot on a Pi Zero 2 W, waiting on the other
@@ -161,7 +180,7 @@ done < /tmp/tc2-emu-guest/versions/packages.txt
 # the first classification waits on this. It measured 3.6s earlier listening on a device.
 # This is upstream-patches/saltops/0004, which salt would otherwise put back. (A drop-in can't
 # do it: an `After=` reset leaves local-fs.target in the unit's list.) It needs the retry
-# for the system bus in guest/patches/classifier-pipeline/0005, as it can now start before
+# for the system bus in classifier-pipeline (classifier-pipeline-git.txt), as it can now start before
 # D-Bus does.
 recorder_unit=/etc/systemd/system/thermal-recorder-py.service
 grep -qx 'After=local-fs.target systemd-modules-load.service' "$recorder_unit" ||
@@ -231,8 +250,9 @@ echo "tc2-emu $EMU_DIR 9p trans=virtio,version=9p2000.L,ro,nofail 0 0" >> /etc/f
 # Run stubs from the share in place of services that need hardware: I2C goes to
 # the emulated devices in tc2-emu-hw, and tc2-emu-agent fakes the RP2040 side of
 # tc2-agent (or tc2-agent-launcher runs the real one against an emulated RP2040).
-# tc2-hat-attiny, cacophony-config-sync and managementd run builds with
-# guest/patches applied, managementd's against the patched go-config.
+# tc2-hat-attiny and managementd run builds with guest/patches applied, managementd's
+# against the pinned go-config. cacophony-config-sync runs the package's binary, through a
+# launcher that adds the emulator's sync delay.
 replace_service() {
     mkdir -p "/etc/systemd/system/$1.service.d"
     cat > "/etc/systemd/system/$1.service.d/tc2-emu.conf" <<EOF
@@ -251,11 +271,9 @@ replace_service cacophony-config-sync cacophony-config-sync-launcher
 replace_service managementd managementd
 # Not before the device registers, as managementd isn't: otherwise they start, fail
 # for want of a registration and wait to restart. device-register starts them once
-# /etc/salt/minion_id exists. This is what upstream-patches/tc2-agent/0001 and
-# upstream-patches/go-config/0002 do to the units themselves.
-for unit in tc2-agent cacophony-config-sync; do
-    printf '\n[Unit]\nConditionPathExists=/etc/salt/minion_id\n' >> "/etc/systemd/system/$unit.service.d/tc2-emu.conf"
-done
+# /etc/salt/minion_id exists. This is what upstream-patches/tc2-agent/0001 does to the
+# unit itself (cacophony-config-sync's package has it from go-config v1.37.0).
+printf '\n[Unit]\nConditionPathExists=/etc/salt/minion_id\n' >> /etc/systemd/system/tc2-agent.service.d/tc2-emu.conf
 # thermal-recorder-py exits whenever /etc/cacophony/config.toml changes, even in sections
 # it doesn't read, and systemd restarts it after RestartSec=3s. Every e2e test that sets
 # config pays that wait before a recording can be taken, so don't wait here. (Upstream
@@ -294,20 +312,19 @@ else
 # The builds with guest/patches applied (see the Makefile's real-image target) go over
 # the packages' binaries. The units run them as they do the packages'; the emulator's
 # patches add flags (--rp2040-link, --sync-delay) that are off unless given.
-for bin in managementd tc2-agent tc2-rp2040-logs tc2-hat-controller device-register cacophony-config-utils tc2-tzlookup event-reporter-tools; do
+for bin in managementd tc2-agent tc2-rp2040-logs tc2-hat-controller device-register tc2-tzlookup; do
     install -m 755 "/tmp/tc2-real-bins/$bin" "/usr/bin/$bin"
 done
 # What the unit changes in upstream-patches do, until the packages' units have them (the
 # emulator does the same with the drop-ins above). The packages' own units stay as they are.
-# - tc2-agent/0001 and go-config/0002: not before the device registers (as managementd and
-#   tc2-hat-attiny aren't); device-register starts them once /etc/salt/minion_id exists.
+# - tc2-agent/0001: not before the device registers (as managementd and tc2-hat-attiny
+#   aren't); device-register starts it once /etc/salt/minion_id exists. (cacophony-config-sync's
+#   unit has this from go-config v1.37.0.)
 # - tc2-agent/0002 and tc2-hat-controller/0002: tc2-hat-i2c counts as started once it owns
 #   org.cacophony.i2c, and tc2-hat-rtc, tc2-hat-attiny and tc2-agent order after it.
 #   Measured on a real device (4 boots each): camera ready 1.0s sooner.
-for unit in tc2-agent cacophony-config-sync; do
-    mkdir -p "/etc/systemd/system/$unit.service.d"
-    printf '[Unit]\nConditionPathExists=/etc/salt/minion_id\n' > "/etc/systemd/system/$unit.service.d/tc2-upstream.conf"
-done
+mkdir -p /etc/systemd/system/tc2-agent.service.d
+printf '[Unit]\nConditionPathExists=/etc/salt/minion_id\n' > /etc/systemd/system/tc2-agent.service.d/tc2-upstream.conf
 mkdir -p /etc/systemd/system/tc2-hat-i2c.service.d
 printf '[Service]\nType=dbus\nBusName=org.cacophony.i2c\n' > /etc/systemd/system/tc2-hat-i2c.service.d/tc2-upstream.conf
 for unit in tc2-hat-rtc tc2-hat-attiny tc2-agent; do
@@ -316,11 +333,26 @@ for unit in tc2-hat-rtc tc2-hat-attiny tc2-agent; do
 done
 fi
 
-# managementd runs socket activated (guest/patches/management-interface 0003):
-# systemd listens on port 80 and starts it for the first connection, and it exits
-# when idle, so it and tc2-agent's frame forwarding to it don't run with nobody
-# using the web interface. The unit is the one the patch adds to the managementd
-# package; the image's package doesn't have it yet, and still enables the service.
+# Medium power wake profile (docs/medium-power-wake-profile.md), both images. On a boot of a device set to
+# medium power, hold NetworkManager (and so everything ordered after network.target) until thermal-recorder-py
+# releases it (classifier-pipeline's mediumpower/wakehold.py creates /run/tc2/wake-hold-release) or the
+# uptime deadline passes, so the classifier gets the CPU while it boots. Measured on a real Pi as ~4.5s sooner to
+# the first prediction by holding 19 services; NetworkManager alone gets most of it. Does nothing on other boots.
+# The same files as upstream-patches/saltops/0005 installs.
+install -m 755 /tmp/tc2-emu-guest/bin/tc2-wake-profile-hold /usr/bin/tc2-wake-profile-hold
+mkdir -p /etc/systemd/system/NetworkManager.service.d
+{
+    printf '[Service]\n'
+    # The emulated Pi boots about 3x slower, so reaches NetworkManager after the real deadline (30s of uptime).
+    if emulator; then printf 'Environment=TC2_HOLD_DEADLINE=90 TC2_HOLD_EARLY_BOOT=120\n'; fi
+    printf 'ExecStartPre=-/usr/bin/tc2-wake-profile-hold\n'
+} > /etc/systemd/system/NetworkManager.service.d/tc2-wake-profile.conf
+
+# managementd runs socket activated (upstream in management-interface, not in the pinned
+# package yet): systemd listens on port 80 and starts it for the first connection, and it
+# exits when idle, so it and tc2-agent's frame forwarding to it don't run with nobody using
+# the web interface. The unit is the one the newer package has; the image's package doesn't
+# have it yet, and still enables the service.
 cat > /etc/systemd/system/managementd.socket <<'EOF'
 [Unit]
 Description=Cacophonator management interface socket
@@ -330,7 +362,7 @@ ConditionPathExists=/etc/salt/minion_id
 ListenStream=80
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=sockets.target
 EOF
 systemctl disable managementd.service
 systemctl enable managementd.socket
