@@ -32,8 +32,20 @@ To upstream:
 - `tc2-hat-controller/0001-trap-settings-from-portal.patch`: every tc2-hat-comms output
   (trap-control, simple, at-esl) reads how to act on classifications from `[trap]`
   (species, default state, durations), which `[trap].enabled` turns on and off; `[comms]`
-  just picks the output. Against main at fdaed59 (2026-11-12; moves the trap-duration/protect-duration check it added to `[trap]`). It needs go-config v1.37.0
-  (released), which removes the trap settings from `[comms]`.
+  just picks the output. Against main at fdaed59 (2026-11-12; moves the trap-duration/protect-duration check it added to `[trap]`). Bumps go-config
+  to v1.37.0 (released, 2026-12-09), which removes the trap settings from `[comms]`; without the bump it doesn't compile.
+  The emulator and real image build it as `guest/patches/tc2-hat-controller/0004`, the same change rebased onto the
+  v0.36.1 release (it doesn't apply to it as is). v0.36.1 was tagged on the `update-signal` branch (2026-11-05), before
+  main's PR #56 (c63a3af: the trap/protect duration fallback and the simple output's spin fix), so 0004 has those as
+  well, and main doesn't have `update-signal`'s 14-field Tracking signal yet: the next release needs both.
+
+  **To change (decided 2026-12-09):** at-esl shouldn't use `[trap]`. Reporting classifications to the
+  Celium network isn't a trap feature, so it needs its own species list, and shouldn't depend on
+  `[trap].enabled`. For now this patch (and 0004) has at-esl read `[trap] target-species` and stop sending
+  while `[trap].enabled` is off, as the closest thing to v0.36.1's shared `[comms] trap-species`. Doing it
+  properly needs its own setting in go-config (e.g. under `[comms]`), on the portal, and in tc2-hat-comms'
+  at-esl, which would also drop the `[trap].enabled` check. at-esl's empty-list meaning (any label but
+  `false-positive`, at 50% or more) and its `any` key would belong to that list.
 - `saltops/0001-managementd-socket-activation.patch`: for management-interface's socket activation (in v1.52.0;
   managementd started by `managementd.socket`, exiting when idle). Enables `managementd.socket`
   instead of keeping `managementd` running, and the delayed restart after an update stops

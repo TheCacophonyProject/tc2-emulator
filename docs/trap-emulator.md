@@ -1,11 +1,58 @@
 # Trap emulator design
 
-Status: draft, 2026-11-09. Nothing here is implemented yet.
+Status: 2026-12-09, implemented: the trap in `crates/tc2-emu-uart` (model A, including the
+cage, manual mode and faults; the crate was `tc2-emu-trap` until it took on the other
+devices on the UART, see docs/uart-emulator.md), the UART, `guest/bin/tc2-emu-track` and
+`crates/tc2-emu-e2e/tests/trap.rs`. Not done: model B (real spool-py), the enable
+checks other than the camera's (night only, the cage door switches), `RESET_FAILED`,
+`READ`, and the motion-to-trigger timing of a real APIR.
 
-Emulates a Cacophony trap (a spool PCB running spool-py) on the TC2's UART, so
-the real `tc2-hat-comms` can be tested end to end: from trap settings on the
-API, through config sync, to the trap being enabled and its events reaching the
-API.
+As built, where it differs from the design below:
+
+- On by default (`TC2_UART=0` turns the UART off), control API on :9200, since a TC2
+  always has the UART and comms is disabled unless configured. The trap is what's plugged
+  in until a test plugs in something else (`PUT /device`).
+- The guest's `pci-serial` is `ttyS0`; Raspberry Pi OS's `99-com.rules` links every
+  `ttyS*` as `serial0` on QEMU's virt machine (no device-tree aliases), so
+  `guest-setup.sh` adds a rule with a higher link priority for the PCI one.
+- No `raspi-gpio` shim is needed: it exits 0 in the guest.
+- The emulator runs `tc2-hat-comms` from the build with `guest/patches` (a
+  `replace_service` drop-in), as the package's reads the species from `[comms]`.
+- The model follows spool-py's `run_sequence` (src/util.py): it reads `config.json` when
+  it starts (`observation_mode`, `spool_reset_delay_minutes`,
+  `manual_mode_timeout_minutes`, `motion_message_gap`, `cage_doors`,
+  `cage_entry_timeout_minutes`, `cage_hold_hours`, `cage_exit_wait_hours`; fractions
+  work, so tests set short ones through `[trap] config`), sends `STATUS_CHANGED`
+  whenever its status changes, and `ENABLED`/`DISABLED` (with spool-py's reason strings)
+  only while armed. Requests are ACKed before what they cause is reported, as spool-py's
+  UART thread does. Physical timings are short and fixed: a spool reset 1s, a manual
+  request 0.5s, cage doors at once.
+- Control API, under `/trap`: `GET /trap/state?since=N`, `POST /trap/motion`,
+  `POST /trap/cage/entry` (the external PIR in the cage), `POST /trap/event` (any message
+  of the trap's own, e.g. `SPOOL_RESET_FAILED`), `PATCH /trap/faults` (`silent`,
+  `drop: {"TYPE": n}`, `corrupt_replies: n`), `DELETE /trap/files`.
+- Classifications: `tc2-emu-track ANIMAL CONFIDENCE` in the guest sends the 14-field
+  `Tracking` signal (`iiaisiaiiibbisxb`, as classifier-pipeline does), with scores in
+  the order of the classifier's labels, or tc2-hat-comms' defaults.
+- Tests (`trap.rs`): portal settings (safe, armed, off) and the trap's config.json;
+  armed with a protected species, until the protect duration; safe with a target
+  species, until the trap duration, extended by another sighting; the management
+  interface (status, doors, stop, restart, manual mode timing out, history, no cage);
+  the cage (kill on command, release and finish on timeouts, commands refused in the
+  wrong phase); faults (a dropped reply mid-upload, a corrupted reply, a silent trap).
+  Events are checked at event-reporter, not the API (see the test's `wait_for_event`).
+
+Found with it (upstream, not fixed here):
+
+- tc2-hat-comms only re-checks the trap state every 10s when nothing comes in, so an
+  armed trap is re-enabled up to 10s after the protect duration ends (measured 22s for
+  15s).
+- After the trap restarts (the trap page's restart, or manual mode timing out) it has
+  forgotten the camera's ENABLE, and tc2-hat-comms doesn't send another until its next
+  renewal, up to a minute later (measured 57s).
+- event-reporter rate limits every trap event type: none are in its whitelist.
+- The API discards events dated more than 10 minutes ahead, which under `make e2e` is
+  all of them.
 
 ## Background
 

@@ -267,6 +267,15 @@ EOF
 replace_service tc2-hat-i2c tc2-hat-i2c-launcher
 replace_service tc2-agent tc2-agent-launcher
 replace_service tc2-hat-attiny "tc2-hat-controller attiny"
+# tc2-hat-controller with guest/patches (0004: the trap settings are in [trap]). Its
+# trap-control output talks to tc2-emu-trap over /dev/serial0.
+replace_service tc2-hat-comms "tc2-hat-controller comms"
+# The trap's UART is QEMU's pci-serial (docker/entrypoint.sh). Raspberry Pi OS's 99-com.rules
+# links serial0 from the device tree's aliases, which QEMU's virt machine doesn't have, so
+# it links every ttyS* as serial0 and the last one wins. This one takes priority.
+cat > /etc/udev/rules.d/99-tc2-emu-trap-uart.rules <<'EOF'
+SUBSYSTEM=="tty", KERNEL=="ttyS*", ATTRS{vendor}=="0x1b36", ATTRS{device}=="0x0002", SYMLINK+="serial0", OPTIONS+="link_priority=100"
+EOF
 replace_service cacophony-config-sync cacophony-config-sync-launcher
 replace_service managementd managementd
 # Not before the device registers, as managementd isn't: otherwise they start, fail

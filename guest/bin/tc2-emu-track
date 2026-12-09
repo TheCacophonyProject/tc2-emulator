@@ -1,0 +1,103 @@
+#!/usr/bin/python3
+"""Sends a Tracking signal as the classifier does when it has a prediction for a track,
+for tc2-hat-comms to act on without a real recording.
+
+    tc2-emu-track possum 90 [--clip 1] [--track 1] [--reprocessed]
+
+With --reprocessed it's a TrackingReprocessed signal instead, as the classifier sends when
+post-processing a finished recording (which tc2-hat-comms' at-esl output listens for): the
+same fields, with the recording's end time where Tracking has the track's start time.
+
+The prediction gives the animal the confidence and the rest nothing. Its scores are in
+the order of the classifier's labels if it serves them (ClassificationLabels), as
+tc2-hat-comms reads them, and otherwise tc2-hat-comms' defaults.
+"""
+
+import argparse
+import subprocess
+import time
+
+import dbus
+import dbus.lowlevel
+
+NAME = "org.cacophony.thermalrecorder"
+PATH = "/org/cacophony/thermalrecorder"
+# tc2-hat-comms' defaults, for when the classifier is off (service-monitor.go).
+DEFAULT_MODEL = 1
+DEFAULT_LABELS = ["bird", "cat", "deer", "dog", "false-positive", "hedgehog", "human", "kiwi",
+                  "leporidae", "mustelid", "penguin", "possum", "rodent", "sheep", "vehicle",
+                  "wallaby"]
+
+
+def classifier_running():
+    """Whether thermal-recorder-py, which serves the labels, is running or starting. It
+    restarts whenever config.toml changes, and no classification comes from it meanwhile."""
+    state = subprocess.run(["systemctl", "is-active", "thermal-recorder-py"],
+                           capture_output=True, text=True).stdout.strip()
+    return state in ("active", "activating", "reloading")
+
+
+def labels(bus):
+    """The classifier's labels, as tc2-hat-comms gets them, or tc2-hat-comms' defaults when
+    the classifier isn't running or is turned off. One that is restarting is waited for:
+    tc2-hat-comms keeps the labels it has, so falling back to the defaults then would leave
+    the two disagreeing, and tc2-hat-comms would drop the signal."""
+    deadline = time.monotonic() + 90
+    while True:
+        try:
+            reply = bus.get_object(NAME, PATH).ClassificationLabels(dbus_interface=NAME, timeout=30)
+            break
+        except dbus.DBusException:
+            if not classifier_running():
+                return DEFAULT_MODEL, DEFAULT_LABELS
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(1)
+    for model_id, model_labels in reply.items():
+        if int(model_id) == DEFAULT_MODEL:
+            return DEFAULT_MODEL, [str(label) for label in model_labels]
+    return DEFAULT_MODEL, DEFAULT_LABELS
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("animal")
+    parser.add_argument("confidence", type=int)
+    parser.add_argument("--clip", type=int, default=1)
+    parser.add_argument("--track", type=int, default=1)
+    parser.add_argument("--reprocessed", action="store_true",
+                        help="send TrackingReprocessed, as post-processing does")
+    args = parser.parse_args()
+
+    bus = dbus.SystemBus()
+    model_id, model_labels = labels(bus)
+    if args.animal not in model_labels:
+        parser.error(f"{args.animal} isn't one of the labels: {', '.join(model_labels)}")
+    prediction = [args.confidence if label == args.animal else 0 for label in model_labels]
+
+    name = "TrackingReprocessed" if args.reprocessed else "Tracking"
+    signal = dbus.lowlevel.SignalMessage(PATH, NAME, name)
+    signal.append(
+        dbus.Int32(args.clip),
+        dbus.Int32(args.track),
+        dbus.Array(prediction, signature="i"),
+        dbus.String(args.animal),
+        dbus.Int32(args.confidence),
+        dbus.Array([10, 10, 40, 40], signature="i"),  # region
+        dbus.Int32(10),  # frame
+        dbus.Int32(100),  # mass
+        dbus.Boolean(False),  # blank
+        dbus.Boolean(True),  # tracking
+        dbus.Int32(10),  # last prediction frame
+        dbus.String(str(model_id)),
+        dbus.Int64(int(time.time() * 1000)),  # track start (or recording end) time, ms
+        dbus.Boolean(True),  # confident
+        signature="iiaisiaiiibbisxb",
+    )
+    bus.send_message(signal)
+    bus.flush()
+    print(f"Sent {name}: {args.animal} {args.confidence} (model {model_id})")
+
+
+if __name__ == "__main__":
+    main()

@@ -14,6 +14,9 @@
 #                  file changes before syncing, e.g. 100ms (default 10s, as on a
 #                  real device)
 #   TC2_AUTOLOGIN=0  no autologin on the serial console (default: log in as pi)
+#   TC2_UART=0     nothing on the HAT's UART (default: tc2-emu-uart is connected to
+#                  the guest's /dev/serial0, as a trap until a test plugs in something
+#                  else, control API on :9200)
 set -euo pipefail
 
 IMAGES=${TC2_IMAGES:-/images}
@@ -75,6 +78,15 @@ if [[ ${TC2_AGENT:-real} == real ]]; then
     fi
 fi
 
+# A peripheral on the HAT's UART (docs/uart-emulator.md): a 16550 on PCI, which the guest
+# links /dev/serial0 to, with real termios for tc2-hat-comms to set the baud rate on.
+UART=()
+if [[ ${TC2_UART:-1} != 0 ]]; then
+    [[ -x $EMU/host/tc2-emu-uart ]] || { echo "missing $EMU/host/tc2-emu-uart - run 'make stubs'" >&2; exit 1; }
+    "$EMU/host/tc2-emu-uart" --socket "$STATE/uart.sock" --listen 0.0.0.0:9200 &
+    UART=(-chardev socket,id=uart,path="$STATE/uart.sock",server=on,wait=off -device pci-serial,chardev=uart)
+fi
+
 # 512M matches the Pi Zero 2 W, the lowest-spec hardware variant.
 exec qemu-system-aarch64 \
     -M virt -cpu cortex-a53 -smp "${TC2_SMP:-4}" -m 512M \
@@ -91,6 +103,7 @@ exec qemu-system-aarch64 \
     -device virtserialport,chardev=rp2040,name=org.cacophony.tc2-emu.rp2040 \
     -chardev file,id=journal,path="$STATE/journal.log" \
     -device virtserialport,chardev=journal,name=org.cacophony.tc2-emu.journal \
+    "${UART[@]}" \
     -virtfs local,path="$EMU",mount_tag=tc2-emu,security_model=none,readonly=on \
     -display none -serial mon:stdio \
     -qmp unix:"$STATE/qmp.sock",server=on,wait=off \

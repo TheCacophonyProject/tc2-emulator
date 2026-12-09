@@ -17,9 +17,10 @@
 //! Needs a freshly started emulator and the Cacophony API; run with `make e2e`.
 
 use anyhow::bail;
+use chrono::{DateTime, Utc};
 use serde_json::json;
 use std::time::Duration;
-use tc2_emu_e2e::{Guest, Hardware, Scenes, TestDevice, wait_for};
+use tc2_emu_e2e::{CommsOut, CommsSettings, Guest, Hardware, Scenes, TestDevice, wait_for};
 
 /// `wait_for` while the Pi is on: its power going off ends the wait at once, since nothing
 /// the test is waiting for can happen after that.
@@ -55,7 +56,7 @@ fn a_scene_seen_with_the_pi_off_is_streamed_to_it_and_classified() -> anyhow::Re
             "thermal-recorder",
             json!({ "use-low-power-mode": true, "instant-classify": true }),
         )?;
-        device.managementd.set_config("comms", json!({ "enable": true, "comms-out": "uart" }))?;
+        device.managementd.set_comms(CommsSettings::on(CommsOut::Uart))?;
         device.managementd.set_always_on()?;
         lap("medium power set");
         // tc2-agent resets the RP2040 to give it the new config, and it's started up with it
@@ -86,8 +87,8 @@ fn a_scene_seen_with_the_pi_off_is_streamed_to_it_and_classified() -> anyhow::Re
         })?;
         lap("Pi powered off");
         let state = Hardware::state()?;
-        if state["rp2040_asleep"] == true {
-            bail!("the RP2040 went to sleep as well as the Pi: {state}");
+        if state.rp2040_asleep {
+            bail!("the RP2040 went to sleep as well as the Pi: {state:?}");
         }
 
         // The cat walks in. The RP2040 notices, starts recording and wakes the Pi.
@@ -167,13 +168,13 @@ fn a_scene_seen_with_the_pi_off_is_streamed_to_it_and_classified() -> anyhow::Re
         "thermal-recorder",
         json!({ "use-low-power-mode": false, "instant-classify": false }),
     );
-    let _ = device.managementd.set_config("comms", json!({ "enable": false, "comms-out": "uart" }));
+    let _ = device.managementd.set_comms(CommsSettings { enable: false, comms_out: Some(CommsOut::Uart) });
     let _ = Guest::run(&format!("sudo rm -f {DROP_IN}; sudo systemctl daemon-reload; sudo systemctl restart tc2-hat-attiny"));
     result
 }
 
 /// What the Pi's services logged since `since`, for working out what a failure was.
-fn dump(since: i64) {
+fn dump(since: DateTime<Utc>) {
     for unit in ["tc2-agent", "thermal-recorder-py"] {
         if let Ok(log) = Guest::journal_since(unit, since) {
             let tail: Vec<&str> = log.lines().rev().take(40).collect();

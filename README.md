@@ -278,6 +278,25 @@ The Rust workspace in `crates/` stands in for the TC2 HAT:
   midday in NZ) so the tests don't depend on the time of day they run at.
   `TC2_RP2040=scripted` runs `tc2-emu-rp2040`, a scripted stand-in that
   only makes the startup handshake and streams flat frames, instead.
+- A peripheral is on the HAT's UART: `tc2-emu-uart` (docs/uart-emulator.md) in the
+  container, connected to a QEMU `pci-serial` UART that is the guest's `/dev/serial0`, so
+  `tc2-hat-comms` (built with `guest/patches/tc2-hat-controller`) runs its outputs against
+  it unchanged. What's plugged in is chosen through its control API (`localhost:9200`,
+  `PUT /device`):
+  - a trap (the default, docs/trap-emulator.md), for trap-control: tc2-hat-comms uploads
+    its software and `config.json`, then enables and disables it as classifications come
+    in. It follows spool-py, with its settings (cage, timings, observation mode) from the
+    `config.json` the camera uploads (`[trap] config`). `/trap/...` shows what it was
+    sent, makes motion, an animal entering the cage or other trap events happen, and
+    injects faults.
+  - a Celium ESL node, for at-esl: it answers the AT commands, keeps the classifications
+    and battery readings it's sent, and has registers (`/esl/...`).
+  - a capture, for json-out: it keeps each line written (`/capture/...`).
+
+  The simple output drives GPIO14 rather than the UART, which tests read in the guest. In
+  the guest, `/opt/tc2-emu/guest/tc2-emu-track possum 90` sends a classification as the
+  classifier does (`--reprocessed` as its post-processing does). `TC2_UART=0` leaves the
+  UART out.
 - With `TC2_AGENT=stand-in`, `tc2-emu-agent` replaces `tc2-agent`. It serves the
   `org.cacophony.TC2Agent` methods managementd uses, with tc2-agent's
   replies and status codes. A test recording goes through tc2-agent's status
@@ -353,6 +372,15 @@ and audio recording mode from the web portal to the device and back. It needs
 go-config v1.37.0 or later (pinned in `guest/versions/overrides.txt` until a salt
 channel has it): older ones keep using the old device's credentials after reregistering. The tests share the one device, so `make e2e`
 runs them in turn, `new_device_setup` first (`E2E_TESTS` in the Makefile).
+
+`trap` covers tc2-hat-comms controlling the emulated trap: portal trap settings (safe,
+armed, turned off) reaching it through config sync and `[trap]`; species to protect and
+to trap, and their durations running out (set short on the device); the trap page in
+the management interface (status, doors, stop, restart, history, manual mode timing
+out); the holding cage; and recovery from a trap that drops or garbles replies or
+doesn't answer. It checks events at event-reporter, not the API: the API discards events
+dated more than 10 minutes ahead, and `make e2e`'s emulated clock (`E2E_START_TIME`) is
+usually hours ahead of the host's, so no device events reach the API under `make e2e`.
 
 `medium_power` covers medium power mode end to end: the device is set to low power with instant
 classify (and comms, so the classifier runs), its Pi powers off, then the cat scene is played. The

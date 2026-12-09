@@ -19,7 +19,7 @@
 
 use serde_json::{Value, json};
 use std::time::Duration;
-use tc2_emu_e2e::{Guest, Managementd, wait_for};
+use tc2_emu_e2e::{CommsOut, CommsSettings, Guest, Managementd, wait_for};
 
 /// The classifier restarts when the config changes, once the recorder is idle, then
 /// loads two models. About 30s on the emulated device when it isn't busy.
@@ -66,7 +66,7 @@ fn set_comms(managementd: &Managementd, enable: bool) -> anyhow::Result<()> {
         "thermal-recorder",
         json!({ "use-low-power-mode": false, "instant-classify": false }),
     )?;
-    managementd.set_config("comms", json!({ "enable": enable, "comms-out": "uart" }))
+    managementd.set_comms(CommsSettings { enable, comms_out: Some(CommsOut::Uart) })
 }
 
 /// What `pi_classify` logs for a track: `Clip 1 1 cat 93% threshold: 50%`.

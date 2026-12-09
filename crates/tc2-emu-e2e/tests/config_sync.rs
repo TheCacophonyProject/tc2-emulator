@@ -14,7 +14,10 @@
 use serde_json::{Value, json};
 use std::thread::sleep;
 use std::time::Duration;
-use tc2_emu_e2e::{LoggedInEntity, TestDevice, now_iso, wait_for};
+use tc2_emu_e2e::{
+    CommsOut, Confidence, LegacySidekickComms, LoggedInEntity, Species, SpeciesConfidences, TestDevice, now_iso,
+    wait_for,
+};
 
 /// A sync takes under 2s on the emulated device, and a change can take two. The
 /// sync waits after the config file changes first, only briefly under `make e2e`
@@ -557,18 +560,16 @@ fn legacy_sidekick_trap_settings() -> anyhow::Result<()> {
 
     // Sidekick's AI control page, which still sets the trap settings in comms. With
     // comms disabled, as the emulator has no trap for tc2-hat-comms to talk to.
-    device.managementd.as_sidekick().set_config(
-        "comms",
-        json!({
-            "enable": false,
-            "comms-out": "uart",
-            "trap-enabled-by-default": false,
-            "trap-species": { "possum": 80 },
-            "trap-duration": "2m0s",
-            "protect-species": null,
-            "protect-duration": "5m0s",
-        }),
-    )?;
+    let legacy = LegacySidekickComms {
+        enable: false,
+        comms_out: CommsOut::Uart,
+        trap_enabled_by_default: false,
+        trap_species: SpeciesConfidences::from([(Species::Possum, Confidence::percent(80))]),
+        trap_duration: Duration::from_secs(120),
+        protect_species: None,
+        protect_duration: Duration::from_secs(300),
+    };
+    device.managementd.as_sidekick().set_config("comms", serde_json::to_value(&legacy)?)?;
 
     // They're moved to the trap section, which is enabled or not as before, as that's
     // left to the portal.
@@ -578,15 +579,15 @@ fn legacy_sidekick_trap_settings() -> anyhow::Result<()> {
     assert_eq!(config["trap"]["TrapDuration"], json!(120_000_000_000u64));
     assert_eq!(config["trap"]["ProtectDuration"], json!(300_000_000_000u64));
 
-    // Sidekick reads them back from comms, with durations in nanoseconds.
-    let comms = &config["comms"];
-    assert_eq!(comms["Enable"], json!(false));
-    assert_eq!(comms["CommsOut"], json!("uart"));
-    assert_eq!(comms["TrapEnabledByDefault"], json!(false));
-    assert_eq!(comms["TrapSpecies"], json!({ "possum": 80 }));
-    assert_eq!(comms["TrapDuration"], json!(120_000_000_000u64));
-    assert_eq!(species(&comms["ProtectSpecies"]), json!({}));
-    assert_eq!(comms["ProtectDuration"], json!(300_000_000_000u64));
+    // Sidekick reads them back from comms.
+    let comms = device.managementd.as_sidekick().comms_config()?;
+    assert!(!comms.enable, "{comms:?}");
+    assert_eq!(comms.comms_out, Some(legacy.comms_out));
+    assert_eq!(comms.trap_enabled_by_default, legacy.trap_enabled_by_default);
+    assert_eq!(comms.trap_species, legacy.trap_species);
+    assert_eq!(comms.trap_duration, legacy.trap_duration);
+    assert_eq!(comms.protect_species, SpeciesConfidences::new());
+    assert_eq!(comms.protect_duration, legacy.protect_duration);
 
     // And they reach the portal like any change on the device.
     wait_for_device("Sidekick's trap settings to reach the API", &want, || {

@@ -12,6 +12,17 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
+mod capture;
+mod esl;
+mod hardware;
+mod trap;
+mod uart;
+pub use capture::*;
+pub use esl::*;
+pub use hardware::*;
+pub use trap::*;
+pub use uart::*;
+
 pub fn api_url() -> String {
     std::env::var("TC2_E2E_API").unwrap_or_else(|_| "http://localhost:1080".into())
 }
@@ -23,6 +34,11 @@ pub fn managementd_url() -> String {
 /// The emulated hardware's control API (tc2-emu-hw).
 pub fn hardware_url() -> String {
     std::env::var("TC2_E2E_HW").unwrap_or_else(|_| "http://localhost:9000".into())
+}
+
+/// The control API of what's plugged into the HAT's UART (tc2-emu-uart).
+pub fn uart_url() -> String {
+    std::env::var("TC2_E2E_UART").unwrap_or_else(|_| "http://localhost:9200".into())
 }
 
 /// A unique name like cacophony-web's getTestName, e.g. `tc2-emu_user-k3j9x2`.
@@ -353,6 +369,23 @@ impl Managementd {
         Ok(config["values"].take())
     }
 
+    /// Turns comms on or off, and picks its output, as Sidekick does.
+    pub fn set_comms(&self, comms: CommsSettings) -> anyhow::Result<()> {
+        self.set_config("comms", serde_json::to_value(comms)?)
+    }
+
+    /// The device's `[comms]`, as Sidekick reads it.
+    pub fn comms_config(&self) -> anyhow::Result<CommsConfig> {
+        let comms = self.config()?["comms"].take();
+        serde_json::from_value(comms.clone()).with_context(|| format!("reading [comms]: {comms}"))
+    }
+
+    /// The device's `[trap]`.
+    pub fn trap_config(&self) -> anyhow::Result<TrapConfig> {
+        let trap = self.config()?["trap"].take();
+        serde_json::from_value(trap.clone()).with_context(|| format!("reading [trap]: {trap}"))
+    }
+
     /// Writes keys of one config section (e.g. `thermal-recorder`, with mapstructure
     /// keys like `use-low-power-mode`), as the web UI's config page and Sidekick do.
     /// The device stamps `updated`.
@@ -433,6 +466,25 @@ impl Managementd {
     pub fn thermal_status(&self) -> anyhow::Result<ThermalStatus> {
         send_json(self.request(reqwest::Method::GET, "/thermal/thermal-status"))
     }
+
+    /// The trap page's status: the trap's own, or how far tc2-hat-comms has got connecting
+    /// to it.
+    pub fn trap_status(&self) -> anyhow::Result<TrapPageStatus> {
+        send_json(self.request(reqwest::Method::GET, "/trap/status"))
+    }
+
+    /// One of the trap page's actions, e.g. `restart`, `door/1/open` or `cage/hold`. The
+    /// error has the reason the trap or tc2-hat-comms gave for refusing it.
+    pub fn trap_action(&self, action: &str) -> anyhow::Result<()> {
+        self.send(self.request(reqwest::Method::POST, &format!("/trap/{action}")))?;
+        Ok(())
+    }
+
+    /// The messages tc2-hat-comms sent to and got from the trap, newest first, as the
+    /// trap page's history shows them.
+    pub fn trap_history(&self) -> anyhow::Result<Vec<HistoryEntry>> {
+        send_json(self.request(reqwest::Method::GET, "/trap/history"))
+    }
 }
 
 /// A registered device moved into a new user's project, as after `new_device_setup`.
@@ -467,7 +519,7 @@ impl TestDevice {
         // only device, even with the Pi on), out of the agent's reach until its alarm. With
         // it unreachable the agent and the services that need it restart over and over,
         // loading the guest. Its power restored, it takes the agent's config as it is now.
-        if Hardware::state().is_ok_and(|state| state["rp2040_asleep"] == true && state["pi_off"] == false) {
+        if Hardware::state().is_ok_and(|state| state.rp2040_asleep && !state.pi_off) {
             Hardware::wake_rp2040()?;
         }
         Ok(TestDevice { managementd, user, project, project_id, device_id })
@@ -492,54 +544,6 @@ pub fn now_iso() -> String {
     Hardware::rtc_now()
         .unwrap_or_else(|_| chrono::Utc::now())
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
-
-/// A shell in the emulated guest over SSH, as `make ssh` gives. `TC2_E2E_SSH` is the
-/// `host:port` to reach the guest's SSH on (default `localhost:2222`) and
-/// `TC2_E2E_SSH_KEY` the test key (default `images/id_ed25519`).
-/// The emulated HAT's control API, for what a test does to the hardware, or reads from
-/// it, without going through the guest.
-pub struct Hardware;
-
-impl Hardware {
-    pub fn state() -> anyhow::Result<Value> {
-        send_json(Client::new().get(format!("{}/state", hardware_url())))
-    }
-
-    /// While the Pi and the RP2040 are both off, the RTC jumps to its alarm rather than
-    /// waiting for it.
-    pub fn set_time_warp(enabled: bool) -> anyhow::Result<()> {
-        send_json::<Value>(
-            Client::new()
-                .put(format!("{}/time-warp", hardware_url()))
-                .json(&json!({ "enabled": enabled })),
-        )?;
-        Ok(())
-    }
-
-    /// Restores the RP2040's power if it has put itself to sleep until its alarm, as
-    /// the firmware does for an audio only device, even with the Pi on. The agent can't
-    /// reach it until then.
-    pub fn wake_rp2040() -> anyhow::Result<()> {
-        send_json::<Value>(Client::new().put(format!("{}/rp2040/wake", hardware_url())))?;
-        Ok(())
-    }
-
-    /// The RTC's time.
-    pub fn rtc_now() -> anyhow::Result<chrono::DateTime<chrono::Utc>> {
-        let state = Self::state()?;
-        let time = state["rtc"]["time"].as_str().context("no RTC time in the state")?;
-        Ok(chrono::DateTime::parse_from_rfc3339(time)?.with_timezone(&chrono::Utc))
-    }
-
-    /// The RTC's time, as epoch seconds.
-    pub fn rtc_time() -> anyhow::Result<i64> {
-        Ok(Self::rtc_now()?.timestamp())
-    }
-
-    pub fn pi_is_off() -> anyhow::Result<bool> {
-        Ok(Self::state()?["pi_off"].as_bool().unwrap_or_default())
-    }
 }
 
 /// The emulated RP2040's control port (tc2-firmware-emu's, see its src/emulator/control.rs),
@@ -580,6 +584,9 @@ impl Scenes {
     }
 }
 
+/// A shell in the emulated guest over SSH, as `make ssh` gives. `TC2_E2E_SSH` is the
+/// `host:port` to reach the guest's SSH on (default `localhost:2222`) and
+/// `TC2_E2E_SSH_KEY` the test key (default `images/id_ed25519`).
 pub struct Guest;
 
 impl Guest {
@@ -623,14 +630,18 @@ impl Guest {
             .any(|arg| arg == "tc2-emu.agent=real"))
     }
 
-    /// The guest's clock, as seconds since the epoch, for `journal_since`.
-    pub fn now() -> anyhow::Result<i64> {
-        Ok(Self::run("date +%s")?.trim().parse()?)
+    /// The guest's clock, to the second, for `journal_since`. Under `make e2e` it's hours
+    /// ahead of the host's (`E2E_START_TIME`), so it's only comparable with the guest's own
+    /// times.
+    pub fn now() -> anyhow::Result<chrono::DateTime<chrono::Utc>> {
+        let output = Self::run("date +%s")?;
+        let secs = output.trim().parse().with_context(|| format!("the guest's clock: {output:?}"))?;
+        chrono::DateTime::from_timestamp(secs, 0).with_context(|| format!("the guest's clock is out of range: {secs}"))
     }
 
     /// `unit`'s journal messages since `since` (from [`Guest::now`]), one per line.
-    pub fn journal_since(unit: &str, since: i64) -> anyhow::Result<String> {
-        Self::run(&format!("journalctl -q -o cat -u {unit} --since @{since}"))
+    pub fn journal_since(unit: &str, since: chrono::DateTime<chrono::Utc>) -> anyhow::Result<String> {
+        Self::run(&format!("journalctl -q -o cat -u {unit} --since @{}", since.timestamp()))
     }
 
     /// Starts the shared SSH connection in the background, retrying until the guest's

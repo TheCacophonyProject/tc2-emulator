@@ -20,7 +20,7 @@
 
 use serde_json::{Value, json};
 use std::time::Duration;
-use tc2_emu_e2e::{LoggedInEntity, Managementd, TestDevice, now_iso, wait_for};
+use tc2_emu_e2e::{CommsOut, CommsSettings, LoggedInEntity, Managementd, TestDevice, now_iso, wait_for};
 
 const SYNC_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -48,7 +48,7 @@ fn set_up() -> anyhow::Result<TestDevice> {
     println!("Device {} in project {}", device.device_id, device.project);
     // Settings are inherited from the last test's device, so start from known ones:
     // no comms, which changes how Sidekick's power mode is handled.
-    device.managementd.as_sidekick().set_config("comms", json!({ "enable": false }))?;
+    device.managementd.as_sidekick().set_comms(CommsSettings::off())?;
     Ok(device)
 }
 
@@ -144,23 +144,23 @@ fn web_ui_comms_needs_medium_or_high_power() -> anyhow::Result<()> {
     // Trap comms can't work in low power mode (unless it's at-esl, below), so
     // enabling it from the web UI makes low power medium power.
     ui.set_config("thermal-recorder", power_mode(LOW))?;
-    ui.set_config("comms", json!({ "enable": true, "comms-out": "uart" }))?;
+    ui.set_comms(CommsSettings::on(CommsOut::Uart))?;
     assert_eq!(device_power(ui)?, MEDIUM);
 
     // Already medium or high power is left alone.
     ui.set_config("thermal-recorder", power_mode(HIGH))?;
-    ui.set_config("comms", json!({ "enable": true, "comms-out": "uart" }))?;
+    ui.set_comms(CommsSettings::on(CommsOut::Uart))?;
     assert_eq!(device_power(ui)?, HIGH);
 
     // at-esl is the low power comms: it works in low power mode, so isn't changed.
-    ui.set_config("comms", json!({ "enable": false }))?;
+    ui.set_comms(CommsSettings::off())?;
     ui.set_config("thermal-recorder", power_mode(LOW))?;
-    ui.set_config("comms", json!({ "enable": true, "comms-out": "at-esl" }))?;
+    ui.set_comms(CommsSettings::on(CommsOut::AtEsl))?;
     assert_eq!(device_power(ui)?, LOW);
 
     // Nothing here checks that the device can reach a network, which is what
     // instant classify is for. Comms is only a proxy for that.
-    ui.set_config("comms", json!({ "enable": false }))?;
+    ui.set_comms(CommsSettings::off())?;
     ui.set_config("thermal-recorder", power_mode(HIGH))?;
     Ok(())
 }

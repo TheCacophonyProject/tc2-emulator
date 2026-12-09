@@ -9,6 +9,7 @@ services:
       - "8080:8080"  # management-interface
       - "9000:9000"  # tc2-emu-hw control API
       - "9100:9100"  # tc2-firmware-emu control port (scenes)
+      - "9200:9200"  # tc2-emu-uart control API
     environment:
       TC2_API: ${TC2_API:-host.docker.internal:1080}
       TC2_GROUP: ${TC2_GROUP:-}
@@ -18,6 +19,7 @@ services:
       TC2_PERSIST: ${TC2_PERSIST:-0}
       TC2_CONFIG_SYNC_DELAY: ${TC2_CONFIG_SYNC_DELAY:-}
       TC2_AUTOLOGIN: ${TC2_AUTOLOGIN:-}
+      TC2_UART: ${TC2_UART:-}
       TC2_START_TIME: ${TC2_START_TIME:-}
       TC2_TIME_WARP: ${TC2_TIME_WARP:-}
     extra_hosts:

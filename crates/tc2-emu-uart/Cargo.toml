@@ -1,0 +1,20 @@
+[package]
+name = "tc2-emu-uart"
+description = "Peripherals on the TC2's UART for tc2-hat-comms' outputs (a trap running spool-py, a Celium ESL node, or a capture of what's written), with a control API for tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+env_logger.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+axum = "0.8"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+clap = { version = "4", features = ["derive", "env"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+sha2 = "0.10"

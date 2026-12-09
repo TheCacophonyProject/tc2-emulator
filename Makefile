@@ -45,7 +45,7 @@ $(IMAGES)/tc2-real.img: $(SRC_IMG) $(IMAGES)/real_ed25519 real-device.conf scrip
 # while the emulator is running them; it runs in Docker too, since macOS's
 # install lacks -D and -t.
 GUEST_BINS := tc2-emu-i2c tc2-emu-agent tc2-emu-dns
-HOST_BINS  := tc2-emu-hw tc2-emu-rp2040
+HOST_BINS  := tc2-emu-hw tc2-emu-rp2040 tc2-emu-uart
 GUEST_TARGET := aarch64-unknown-linux-musl
 HOST_TARGET   = $(shell docker info --format '{{.Architecture}}')-unknown-linux-musl
 DOCKER_RUN := docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src
@@ -159,7 +159,7 @@ E2E_HOST := http://host.docker.internal
 # The emulated RTC starts at this time of day (UTC; 00:00 is midday in NZ), so the
 # results don't depend on when the tests run.
 E2E_START_TIME ?= 00:00
-E2E_TESTS := new_device_setup rp2040_test_recording config_sync power_mode classify scenes medium_power power_cycle
+E2E_TESTS := new_device_setup rp2040_test_recording config_sync trap simple_output json_out at_esl power_mode classify scenes medium_power power_cycle
 # cacophony-config-sync waits only 100ms after config changes, rather than 10s.
 # ssh, which the tests use to run commands in the guest, needs the user the container
 # runs as (the host user's id) to be in /etc/passwd.
@@ -169,7 +169,7 @@ e2e: build stubs
 	TC2_START_TIME=$(E2E_START_TIME) TC2_CONFIG_SYNC_DELAY=100ms TC2_AUTOLOGIN=0 docker compose up -d --force-recreate
 	$(DOCKER_RUN) --add-host host.docker.internal:host-gateway -v $(CURDIR)/target/docker/passwd:/etc/passwd:ro \
 		-e TC2_E2E_API=$(E2E_HOST):1080 -e TC2_E2E_MANAGEMENTD=$(E2E_HOST):8080 \
-		-e TC2_E2E_HW=$(E2E_HOST):9000 -e TC2_E2E_FIRMWARE=host.docker.internal:9100 -e TC2_E2E_SSH=host.docker.internal:2222 -e TC2_E2E_SSH_KEY=/src/images/id_ed25519 \
+		-e TC2_E2E_HW=$(E2E_HOST):9000 -e TC2_E2E_UART=$(E2E_HOST):9200 -e TC2_E2E_FIRMWARE=host.docker.internal:9100 -e TC2_E2E_SSH=host.docker.internal:2222 -e TC2_E2E_SSH_KEY=/src/images/id_ed25519 \
 		-e CARGO_HOME=/src/target/docker/cargo-home -e CARGO_TARGET_DIR=/src/target/docker \
 		tc2-emu-stubs-builder sh -c 'failed=; for test in $(E2E_TESTS); do \
 			cargo test -p tc2-emu-e2e --test $$test -- --ignored --nocapture --test-threads=1 || failed="$$failed $$test"; done; \

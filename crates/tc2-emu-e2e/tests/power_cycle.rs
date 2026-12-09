@@ -12,6 +12,7 @@
 //! Needs a freshly started emulator and the Cacophony API; run with `make e2e`.
 
 use anyhow::bail;
+use chrono::TimeDelta;
 use serde_json::json;
 use std::time::Duration;
 use tc2_emu_e2e::{Guest, Hardware, TestDevice, wait_for};
@@ -41,7 +42,7 @@ fn device_outside_its_window_powers_off_and_wakes_at_the_next_one() -> anyhow::R
     lap("window set");
     // The RP2040 may be asleep from an earlier test, out of the agent's reach until its
     // alarm. Someone could restore its power; the agent then gives it the config.
-    if Hardware::state()?["rp2040_asleep"] == true {
+    if Hardware::state()?.rp2040_asleep {
         Hardware::wake_rp2040()?;
         lap("RP2040 woken");
     }
@@ -77,23 +78,23 @@ fn device_outside_its_window_powers_off_and_wakes_at_the_next_one() -> anyhow::R
          && sudo systemctl daemon-reload && sudo systemctl restart tc2-hat-attiny"
     ))?;
     lap("tc2-hat-attiny restarted without waiting");
-    let before = Hardware::rtc_time()?;
+    let before = Hardware::rtc_now()?;
 
     wait_for("the Pi to power off", Duration::from_secs(240), || {
         Ok(Some(()).filter(|_| Hardware::pi_is_off().unwrap_or(false)))
     })?;
     lap("Pi powered off");
     let state = Hardware::state()?;
-    assert_eq!(state["attiny"]["camera_state"], 3, "the ATtiny reports the Pi powered off");
+    assert_eq!(state.attiny.camera_state, 3, "the ATtiny reports the Pi powered off: {state:?}");
 
     wait_for("the firmware to wake the Pi", Duration::from_secs(240), || {
         Ok(Some(()).filter(|_| !Hardware::pi_is_off().unwrap_or(true)))
     })?;
     lap("Pi powered on");
-    let skipped = Hardware::rtc_time()? - before;
+    let skipped = Hardware::rtc_now()? - before;
     // The window starts six hours ahead; the alarm is a little before it.
-    if !(4 * 3600..8 * 3600).contains(&skipped) {
-        bail!("the RTC moved {skipped}s, not the hours to the window");
+    if !(TimeDelta::hours(4)..TimeDelta::hours(8)).contains(&skipped) {
+        bail!("the RTC moved {skipped}, not the hours to the window");
     }
 
     // It booted: the guest answers, with the jumped clock, and managementd is up.
@@ -101,7 +102,7 @@ fn device_outside_its_window_powers_off_and_wakes_at_the_next_one() -> anyhow::R
         Ok(Guest::now().ok())
     })?;
     assert!(
-        (guest_time - Hardware::rtc_time()?).abs() < 120,
+        (guest_time - Hardware::rtc_now()?).abs() < TimeDelta::minutes(2),
         "the guest's clock {guest_time} isn't the RTC's after the wake"
     );
     wait_for("managementd to answer", Duration::from_secs(120), || {

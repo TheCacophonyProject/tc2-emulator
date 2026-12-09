@@ -1,3 +1,31 @@
+diff --git a/go.mod b/go.mod
+index c77ccd3..21dda22 100644
+--- a/go.mod
++++ b/go.mod
+@@ -4,7 +4,7 @@ go 1.25.0
+ 
+ require (
+ 	github.com/TheCacophonyProject/event-reporter/v3 v3.9.0
+-	github.com/TheCacophonyProject/go-config v1.34.2
++	github.com/TheCacophonyProject/go-config v1.37.0
+ 	github.com/TheCacophonyProject/go-utils v0.1.3
+ 	github.com/TheCacophonyProject/rpi-net-manager v0.5.6
+ 	github.com/TheCacophonyProject/window v0.0.0-20211121225840-66e93100eba1
+diff --git a/go.sum b/go.sum
+index 7e6231d..d981bdb 100644
+--- a/go.sum
++++ b/go.sum
+@@ -7,8 +7,8 @@ github.com/OneOfOne/xxhash v1.2.2/go.mod h1:HSdplMjZKSmBqAxg5vPj2TmRDmfkzw+cTzAE
+ github.com/TheCacophonyProject/event-reporter/v3 v3.9.0 h1:dtF7n1/9/8poMgKfFlFZ0LAy2EJ743DkZyHuxMWh1E4=
+ github.com/TheCacophonyProject/event-reporter/v3 v3.9.0/go.mod h1:DE4feSd2eALapCgYFnsAiUnHfO9lhczRth6amCNusaA=
+ github.com/TheCacophonyProject/go-config v1.4.0/go.mod h1:oARW/N3eJbcewCqB+Jc7TBwuODawwYgpo56UO6yBdKU=
+-github.com/TheCacophonyProject/go-config v1.34.2 h1:6H0KdKK59pHko/5ZeRFOHCyCr5U+K7ZuIBuECx8Tzkc=
+-github.com/TheCacophonyProject/go-config v1.34.2/go.mod h1:+9Z/iu1atKlfwfbbyfpUHaDz9quCgo/BvCianA+zSAs=
++github.com/TheCacophonyProject/go-config v1.37.0 h1:WyANX7UTH8YRNigtAbKIuHKOaF+aKjRFz3ctFri4aRE=
++github.com/TheCacophonyProject/go-config v1.37.0/go.mod h1:+9Z/iu1atKlfwfbbyfpUHaDz9quCgo/BvCianA+zSAs=
+ github.com/TheCacophonyProject/go-utils v0.1.3 h1:DSuDeJz7ZM00yQRLsoukWH0fnC+8X8+ziYxOl6l3wEY=
+ github.com/TheCacophonyProject/go-utils v0.1.3/go.mod h1:jZPUZ4GtYVxnlTtqiYKMFWDT//kmxdbwjLW3HCyCmCE=
+ github.com/TheCacophonyProject/rpi-net-manager v0.5.6 h1:/80dbwvwhWz4Yh1eBA64/Yzfzw6W0yWSxuDrdUzz9uE=
 diff --git a/internal/tc2-hat-comms/at-esl.go b/internal/tc2-hat-comms/at-esl.go
 index d624d6b..369f6ed 100644
 --- a/internal/tc2-hat-comms/at-esl.go

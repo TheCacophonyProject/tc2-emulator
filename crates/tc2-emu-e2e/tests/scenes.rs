@@ -9,13 +9,14 @@
 //!
 //! Needs a freshly started emulator and the Cacophony API; run with `make e2e`.
 
+use chrono::{DateTime, Utc};
 use std::time::Duration;
 use tc2_emu_e2e::{Guest, Scenes, TestDevice, wait_for};
 
 /// The recordings thermal-uploader has uploaded since `since` (from `Guest::now`), other
 /// than snapshots: thermal-recorder takes those itself around starting up, and they are
 /// not motion.
-fn motion_uploads(since: i64) -> anyhow::Result<Vec<String>> {
+fn motion_uploads(since: DateTime<Utc>) -> anyhow::Result<Vec<String>> {
     Ok(Guest::journal_since("thermal-uploader", since)?
         .lines()
         .filter(|line| line.contains("uploading: ") && !line.contains("-snap.cptv"))
