@@ -2,4 +2,4 @@
 # (scripts/guest-setup.sh). Needed until a pi release has these changes: the emulator relies on
 # them (and no longer carries them as patches). Delete this file once packages.txt pins that release.
 # Branch classifier-startup-improvements (the guest patches, upstreamed, plus review changes and the wake-hold fix).
-27834513fe5c5e31b3259b2b47eea8c1e6a9bfdc
+467f627224133b7a79dcdbde3c3570e3f894fcde
