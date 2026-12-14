@@ -622,25 +622,22 @@ impl Guest {
         Ok((code, text))
     }
 
-    /// Whether the guest runs the real tc2-agent against the emulated RP2040
-    /// (the default), rather than the tc2-emu-agent stand-in (`TC2_AGENT=stand-in`).
-    pub fn runs_real_agent() -> anyhow::Result<bool> {
-        Ok(Self::run("cat /proc/cmdline")?
-            .split_whitespace()
-            .any(|arg| arg == "tc2-emu.agent=real"))
-    }
-
     /// The guest's clock, to the second, for `journal_since`. Under `make e2e` it's hours
     /// ahead of the host's (`E2E_START_TIME`), so it's only comparable with the guest's own
     /// times.
     pub fn now() -> anyhow::Result<chrono::DateTime<chrono::Utc>> {
         let output = Self::run("date +%s")?;
-        let secs = output.trim().parse().with_context(|| format!("the guest's clock: {output:?}"))?;
-        chrono::DateTime::from_timestamp(secs, 0).with_context(|| format!("the guest's clock is out of range: {secs}"))
+        let secs =
+            output.trim().parse().with_context(|| format!("the guest's clock: {output:?}"))?;
+        chrono::DateTime::from_timestamp(secs, 0)
+            .with_context(|| format!("the guest's clock is out of range: {secs}"))
     }
 
     /// `unit`'s journal messages since `since` (from [`Guest::now`]), one per line.
-    pub fn journal_since(unit: &str, since: chrono::DateTime<chrono::Utc>) -> anyhow::Result<String> {
+    pub fn journal_since(
+        unit: &str,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<String> {
         Self::run(&format!("journalctl -q -o cat -u {unit} --since @{}", since.timestamp()))
     }
 

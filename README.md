@@ -9,9 +9,7 @@ is not emulated.
 
 ## Architecture
 
-Running (`make up`). Dashed parts are the real tc2-agent and the emulated RP2040,
-the default; with `TC2_AGENT=stand-in`, the `tc2-emu-agent` stand-in serves
-tc2-agent's D-Bus interface instead.
+Running (`make up`).
 
 ```mermaid
 flowchart TB
@@ -27,7 +25,7 @@ flowchart TB
         inbound["socat :2222 :8080"]
         apirelay["socat 127.0.0.1:1080 → TC2_API"]
         hw["tc2-emu-hw<br/>ATtiny, RTC, AHT20, EEPROM<br/>control API :9000"]
-        rp2040["tc2-emu-rp2040<br/>scripted RP2040"]
+        rp2040["tc2-firmware-emu<br/>emulated RP2040"]
         state[("/state volume<br/>run.qcow2, journal.log")]
 
         subgraph qemu["QEMU virt: Cortex-A53 x4, 512M, TCG"]
@@ -37,8 +35,7 @@ flowchart TB
                 reg["device-register"]
                 uploader["thermal-uploader"]
                 launcher["tc2-agent-launcher"]
-                emuagent["tc2-emu-agent"]
-                agent["tc2-agent --rp2040-link"]
+                agent["tc2-agent --emulated-rp2040-path"]
                 recorder["thermal-recorder-py"]
                 hat["tc2-hat-attiny (patched)<br/>tc2-hat-rtc, tc2-hat-temp"]
                 i2c["tc2-emu-i2c<br/>in place of tc2-hat-i2c"]
@@ -60,12 +57,10 @@ flowchart TB
     uploader -->|"192.168.1.1:1080"| apirelay
     apirelay --> api
 
-    mgmt -->|"D-Bus org.cacophony.TC2Agent"| launcher
-    launcher --> emuagent
-    launcher -.-> agent
-    emuagent -->|"fixture CPTV to /var/spool/cptv"| uploader
-    agent -.->|"frame socket"| recorder
-    agent <-.->|"virtio-serial ...tc2-emu.rp2040"| rp2040
+    mgmt -->|"D-Bus org.cacophony.TC2Agent"| agent
+    launcher --> agent
+    agent -->|"frame socket"| recorder
+    agent <-->|"virtio-serial ...tc2-emu.rp2040"| rp2040
 
     hat -->|"D-Bus org.cacophony.i2c"| i2c
     i2c <-->|"virtio-serial ...tc2-emu.hw, JSON lines"| hw
@@ -87,7 +82,7 @@ flowchart LR
     crates["crates/ Rust workspace"] --> stubs["make stubs<br/>stubs-builder container"]
     versions["guest/versions/packages.txt, saltops.txt<br/>salt's released versions and states"] --> image
     versions --> stubs
-    hatsrc["tc2-agent, tc2-hat-controller<br/>+ guest/patches"] --> stubs
+    hatsrc["tc2-agent, tc2-hat-controller<br/>(hat-controller + guest/patches)"] --> stubs
     fixtures["fixtures/*.cptv<br/>fetched, not committed"] --> stubs
     stubs --> build[("build/guest: aarch64, shared over 9p<br/>build/host: Docker host's arch")]
 ```
@@ -185,8 +180,7 @@ software and changes (`scripts/guest-setup.sh` with `TC2_TARGET=device`): the pi
 package versions, the saltops highstate, the purges, the logrotate and `managementd`
 socket-activation changes, and the same services disabled. It keeps the Pi's own kernel,
 boot partition and first-boot rootfs expansion, and leaves out everything for QEMU. The
-builds with `guest/patches` applied, all of them (including `tc2-agent` with the emulated
-RP2040 link, which does nothing unless `--rp2040-link` is given), are installed over the
+builds (the releases, with `guest/patches` applied where there are any), are installed over the
 packages' binaries in `/usr/bin`.
 
 1. `cp real-device.conf.example real-device.conf` and fill it in: the wifi network, and a
@@ -255,11 +249,11 @@ The Rust workspace in `crates/` stands in for the TC2 HAT:
   and `tc2-hat-temp` run unchanged on top. Its launcher then runs tc2-hat-i2c's
   startup EEPROM check (`tc2-hat-controller i2c eeprom`), which writes the
   `/etc/cacophony/eeprom-data.json` that `tc2-hat-attiny` reads battery settings from.
-- The guest runs the real `tc2-agent` (built with `guest/patches/tc2-agent`),
+- The guest runs the real `tc2-agent` (the pinned release, `scripts/build-tc2-agent.sh`),
   talking to an emulated RP2040 over a second virtio-serial port
-  (`--rp2040-link`). The RP2040 is `tc2-firmware-emu`: the tc2-firmware release
-  that tc2-agent ships, built on the firmware's mocked HAL with
-  `guest/patches/tc2-firmware` (`scripts/build-tc2-firmware-emu.sh`). It runs in
+  (`--emulated-rp2040-path`). The RP2040 is `tc2-firmware-emu`: the tc2-firmware release
+  that tc2-agent ships, built on the firmware's mocked HAL
+  (`scripts/build-tc2-firmware-emu.sh`). It runs in
   the container, is on the same I2C bus as the Pi (through `tc2-emu-hw`), and its
   Lepton holds the first frame of `fixtures/cat-trigger.cptv`, so nothing
   moves, until a test plays a scene: any CPTV file in `fixtures/`, by name, through the
@@ -284,8 +278,6 @@ The Rust workspace in `crates/` stands in for the TC2 HAT:
   time of day from now (never behind real time, as the API files recordings by their
   time), and `make e2e` sets it from `E2E_START_TIME` (default 00:00,
   midday in NZ) so the tests don't depend on the time of day they run at.
-  `TC2_RP2040=scripted` runs `tc2-emu-rp2040`, a scripted stand-in that
-  only makes the startup handshake and streams flat frames, instead.
 - A peripheral is on the HAT's UART: `tc2-emu-uart` (docs/uart-emulator.md) in the
   container, connected to a QEMU `pci-serial` UART that is the guest's `/dev/serial0`, so
   `tc2-hat-comms` (built with `guest/patches/tc2-hat-controller`) runs its outputs against
@@ -305,16 +297,6 @@ The Rust workspace in `crates/` stands in for the TC2 HAT:
   the guest, `/opt/tc2-emu/guest/tc2-emu-track possum 90` sends a classification as the
   classifier does (`--reprocessed` as its post-processing does). `TC2_UART=0` leaves the
   UART out.
-- With `TC2_AGENT=stand-in`, `tc2-emu-agent` replaces `tc2-agent`. It serves the
-  `org.cacophony.TC2Agent` methods managementd uses, with tc2-agent's
-  replies and status codes. A test recording goes through tc2-agent's status
-  sequence, then saves `fixtures/cat-trigger.cptv` to `/var/spool/cptv` for
-  thermal-uploader, with its header rewritten to the current time, this device's
-  name and id, and the `status: test` motion config tc2-firmware writes for a
-  user-requested recording (with `guest/patches/tc2-firmware/0002`; releases up to
-  0.8.5 write `test: true`). Audio recordings and preview frames aren't emulated,
-  and `new_device_setup`'s Sidekick-style test recording fails with it, as it stops
-  streaming when the config changes.
 
 Guest binaries are cross-compiled for `aarch64-unknown-linux-musl` and shared into
 the guest at `/opt/tc2-emu` over 9p, so changing a stub needs `make stubs` and a
@@ -345,20 +327,12 @@ Fixes the emulator needs before they're upstream live in `guest/patches/`.
 that build for the affected service only. Released software is patched at the
 version in `guest/versions/packages.txt`, so it matches the rest of the image:
 
-- `tc2-agent` (`scripts/build-tc2-agent.sh`): `--rp2040-link <path>` talks to
-  an emulated RP2040 over a socket instead of SPI and GPIO, and never programs it
-  or erases its flash (the package's postinst requests an offload + erase; the
-  offload still happens).
-  The socket protocol is described in the patch's `src/rp2040_link.rs`. It's built
-  with the tc2-firmware release its release workflow sets, whose firmware version
-  `tc2-emu-rp2040` must report (`FIRMWARE_VERSION`).
-- `tc2-firmware` (`scripts/build-tc2-firmware-emu.sh`, the release tc2-agent ships): 0001
-  adds the emulator build (`tc2-firmware-emu`, on the mocked HAL). 0002 marks a user-requested
-  test recording with the motion config `status: test`, the form of its startup and shutdown
-  status recordings, which the API makes the recording's `status`. Released firmware writes
-  `test: true`, which the API drops before v1.54.2, so test recordings weren't marked as such;
-  v1.54.2 accepts both, and is what the e2e tests' local API runs (the pin in
-  `guest/versions/cacophony-web.txt`).
+- `tc2-agent` (`scripts/build-tc2-agent.sh`) and `tc2-firmware`
+  (`scripts/build-tc2-firmware-emu.sh`) are unpatched releases, as the emulator support
+  (`tc2-agent --emulated-rp2040-path <path>`, which talks to an emulated RP2040 over a socket
+  instead of SPI and GPIO, and the `tc2-firmware-emu` build on the mocked HAL) is upstream.
+  The firmware is the release the pinned tc2-agent ships (its release workflow sets the
+  version), which is what the agent expects the RP2040 to report.
 - `tc2-hat-controller`, for `tc2-hat-attiny`: if GPIO16 can't be set up with a
   pull-up, set it up without one rather than reading an unopened pin, which always
   reads low and looks like a constant signal from the ATtiny. Off a real Pi,

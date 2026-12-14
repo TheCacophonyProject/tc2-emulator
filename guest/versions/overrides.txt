@@ -18,3 +18,8 @@ management-interface 1.52.0
 # event-reporter v3.15.0 has the changes the emulator used to carry (service-watcher asks
 # systemd whether a unit failed, xz deb), but isn't in a salt channel yet.
 event-reporter 3.15.0
+#
+# tc2-agent v0.14.0 (with tc2-firmware v0.8.6) has the changes the emulator used to carry (the
+# emulated RP2040 link, the tc2-tzlookup helper, rp2040 log fixes, the test recording status),
+# but isn't in a salt channel yet.
+tc2-agent 0.14.0

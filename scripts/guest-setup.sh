@@ -248,11 +248,11 @@ mkdir -p "$EMU_DIR"
 echo "tc2-emu $EMU_DIR 9p trans=virtio,version=9p2000.L,ro,nofail 0 0" >> /etc/fstab
 
 # Run stubs from the share in place of services that need hardware: I2C goes to
-# the emulated devices in tc2-emu-hw, and tc2-emu-agent fakes the RP2040 side of
-# tc2-agent (or tc2-agent-launcher runs the real one against an emulated RP2040).
+# the emulated devices in tc2-emu-hw, and tc2-agent-launcher runs the real tc2-agent
+# against an emulated RP2040.
 # tc2-hat-attiny and managementd run builds with guest/patches applied, managementd's
-# against the pinned go-config. cacophony-config-sync runs the package's binary, through a
-# launcher that adds the emulator's sync delay.
+# against the pinned go-config. cacophony-config-sync runs the build of go-config with guest/patches
+# applied, through a launcher that adds the emulator's sync delay.
 replace_service() {
     mkdir -p "/etc/systemd/system/$1.service.d"
     cat > "/etc/systemd/system/$1.service.d/tc2-emu.conf" <<EOF
@@ -270,6 +270,9 @@ replace_service tc2-hat-attiny "tc2-hat-controller attiny"
 # tc2-hat-controller with guest/patches (0004: the trap settings are in [trap]). Its
 # trap-control output talks to tc2-emu-trap over /dev/serial0.
 replace_service tc2-hat-comms "tc2-hat-controller comms"
+# guest/patches/tc2-hat-controller/0005: at-esl's lockout "minutes" (the node's registers are in
+# minutes, and 1 is the least) are 20 seconds long, so the e2e tests don't wait a minute for each.
+printf '[Service]\nEnvironment=TC2_AT_ESL_MINUTE_SECONDS=20\n' > /etc/systemd/system/tc2-hat-comms.service.d/tc2-emu-lockout.conf
 # The trap's UART is QEMU's pci-serial (docker/entrypoint.sh). Raspberry Pi OS's 99-com.rules
 # links serial0 from the device tree's aliases, which QEMU's virt machine doesn't have, so
 # it links every ttyS* as serial0 and the last one wins. This one takes priority.
@@ -278,11 +281,6 @@ SUBSYSTEM=="tty", KERNEL=="ttyS*", ATTRS{vendor}=="0x1b36", ATTRS{device}=="0x00
 EOF
 replace_service cacophony-config-sync cacophony-config-sync-launcher
 replace_service managementd managementd
-# Not before the device registers, as managementd isn't: otherwise they start, fail
-# for want of a registration and wait to restart. device-register starts them once
-# /etc/salt/minion_id exists. This is what upstream-patches/tc2-agent/0001 does to the
-# unit itself (cacophony-config-sync's package has it from go-config v1.37.0).
-printf '\n[Unit]\nConditionPathExists=/etc/salt/minion_id\n' >> /etc/systemd/system/tc2-agent.service.d/tc2-emu.conf
 # thermal-recorder-py exits whenever /etc/cacophony/config.toml changes, even in sections
 # it doesn't read, and systemd restarts it after RestartSec=3s. Every e2e test that sets
 # config pays that wait before a recording can be taken, so don't wait here. (Upstream
@@ -291,7 +289,7 @@ printf '\n[Unit]\nConditionPathExists=/etc/salt/minion_id\n' >> /etc/systemd/sys
 # What upstream-patches/tc2-hat-controller/0002 does to the units: tc2-hat-i2c counts as
 # started once it owns org.cacophony.i2c, and tc2-hat-rtc and tc2-hat-attiny order after it,
 # as both need it at start, and so does tc2-agent (it reads and writes the ATtiny over
-# it, not through tc2-hat-attiny; upstream-patches/tc2-agent/0002). Without that, they raced it at boot: tc2-hat-rtc failed its
+# it, not through tc2-hat-attiny). Without that, they raced it at boot: tc2-hat-rtc failed its
 # first check and retried every 3s, and tc2-hat-attiny read "no I2C service" as "no ATtiny".
 tc2_ordering_dropin() {
     mkdir -p "/etc/systemd/system/$1.service.d"
@@ -320,20 +318,16 @@ printf '[Service]\nRestartSec=0\n' > /etc/systemd/system/thermal-recorder-py.ser
 else
 # The builds with guest/patches applied (see the Makefile's real-image target) go over
 # the packages' binaries. The units run them as they do the packages'; the emulator's
-# patches add flags (--rp2040-link, --sync-delay) that are off unless given.
-for bin in managementd tc2-agent tc2-rp2040-logs tc2-hat-controller device-register tc2-tzlookup; do
+# patches add flags (--emulated-rp2040-path, --sync-delay) that are off unless given.
+for bin in managementd tc2-agent tc2-rp2040-logs tc2-hat-controller device-register tc2-tzlookup cacophony-config-utils; do
     install -m 755 "/tmp/tc2-real-bins/$bin" "/usr/bin/$bin"
 done
 # What the unit changes in upstream-patches do, until the packages' units have them (the
 # emulator does the same with the drop-ins above). The packages' own units stay as they are.
-# - tc2-agent/0001: not before the device registers (as managementd and tc2-hat-attiny
-#   aren't); device-register starts it once /etc/salt/minion_id exists. (cacophony-config-sync's
-#   unit has this from go-config v1.37.0.)
-# - tc2-agent/0002 and tc2-hat-controller/0002: tc2-hat-i2c counts as started once it owns
+# - tc2-hat-controller/0002: tc2-hat-i2c counts as started once it owns
 #   org.cacophony.i2c, and tc2-hat-rtc, tc2-hat-attiny and tc2-agent order after it.
 #   Measured on a real device (4 boots each): camera ready 1.0s sooner.
 mkdir -p /etc/systemd/system/tc2-agent.service.d
-printf '[Unit]\nConditionPathExists=/etc/salt/minion_id\n' > /etc/systemd/system/tc2-agent.service.d/tc2-upstream.conf
 mkdir -p /etc/systemd/system/tc2-hat-i2c.service.d
 printf '[Service]\nType=dbus\nBusName=org.cacophony.i2c\n' > /etc/systemd/system/tc2-hat-i2c.service.d/tc2-upstream.conf
 for unit in tc2-hat-rtc tc2-hat-attiny tc2-agent; do

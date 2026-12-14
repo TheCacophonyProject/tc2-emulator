@@ -48,7 +48,9 @@ impl Uart {
 
     /// Unplugs what's there and plugs in `device`.
     pub fn plug(device: UartDevice) -> anyhow::Result<()> {
-        send_json::<Plugged>(Client::new().put(format!("{}/device", uart_url())).json(&Plugged { device }))?;
+        send_json::<Plugged>(
+            Client::new().put(format!("{}/device", uart_url())).json(&Plugged { device }),
+        )?;
         Ok(())
     }
 }

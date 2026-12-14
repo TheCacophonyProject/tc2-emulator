@@ -3,8 +3,7 @@
 //! it to its flash and offloads the file to the Pi, and thermal-uploader uploads it.
 //! That happens whatever the power mode, so this also covers it in high power mode,
 //! where test recordings from Sidekick are made by thermal-recorder instead (see
-//! `new_device_setup`). With the real tc2-agent and tc2-firmware (the default, not
-//! `TC2_AGENT=stand-in`) this checks that the RP2040 made it.
+//! `new_device_setup`). This checks that the RP2040 made it.
 //!
 //! Needs a freshly started emulator and the Cacophony API; run with `make e2e`.
 
@@ -23,7 +22,6 @@ fn rp2040_test_recording() -> anyhow::Result<()> {
     // which can be up to a second behind the API's (see `new_device_setup`).
     std::thread::sleep(Duration::from_millis(1500));
 
-    let real_agent = Guest::runs_real_agent()?;
     let since = Guest::now()?;
     let requested_at = Utc::now();
     let reply = wait_for("tc2-agent to take a test recording", Duration::from_secs(60), || {
@@ -36,7 +34,7 @@ fn rp2040_test_recording() -> anyhow::Result<()> {
     })?;
 
     // The RP2040 marks a test recording with `status: test` as the motion config in its
-    // CPTV header (guest/patches/tc2-firmware/0002), which the API makes the recording's
+    // CPTV header, which the API makes the recording's
     // `status`. That tells it apart from the other recordings the device may upload
     // meanwhile: with the device in high power mode and recording around the clock,
     // thermal-recorder takes a status snapshot each time it restarts (as the config
@@ -61,13 +59,11 @@ fn rp2040_test_recording() -> anyhow::Result<()> {
         "recording from {recorded_at} predates the request at {requested_at}"
     );
 
-    if real_agent {
-        // The RP2040 made it, at tc2-agent's request.
-        let agent = Guest::journal_since("tc2-agent", since)?;
-        assert!(
-            agent.contains("Telling rp2040 to take test recording"),
-            "tc2-agent didn't ask the RP2040 for the recording:\n{agent}"
-        );
-    }
+    // The RP2040 made it, at tc2-agent's request.
+    let agent = Guest::journal_since("tc2-agent", since)?;
+    assert!(
+        agent.contains("Telling rp2040 to take test recording"),
+        "tc2-agent didn't ask the RP2040 for the recording:\n{agent}"
+    );
     Ok(())
 }

@@ -1,0 +1,244 @@
+diff --git a/api/api.go b/api/api.go
+index 9e704af..f814474 100644
+--- a/api/api.go
++++ b/api/api.go
+@@ -420,11 +420,10 @@ func (api *ManagementAPI) Reboot(w http.ResponseWriter, r *http.Request) {
+ 	w.WriteHeader(http.StatusOK)
+ }
+ 
+-// Comms types that need thermal-motion to run the classifier and postprocess tracks.
+-var postProcessingComms = []string{"at-esl"}
+-
+-// Comms types that work in low power mode, any other comms type needs medium or high power.
+-var lowPowerComms = []string{"at-esl"}
++// The comms types that need postprocessing, and that work in low power mode, are in go-config
++// with the rules for them, which config sync applies too.
++var postProcessingComms = goconfig.PostProcessingComms
++var lowPowerComms = goconfig.LowPowerComms
+ 
+ // ensureThermalMotionForComms enables run-classifier in the thermal-motion
+ // section when comms is enabled, with postprocess only enabled when comms-out is
+@@ -436,26 +435,16 @@ func (api *ManagementAPI) ensureThermalMotionForComms(newConfig map[string]any)
+ 	}
+ 	enable, _ := comms["enable"].(bool)
+ 	commsOut, _ := comms["comms-out"].(string)
+-	postProcess := slices.Contains(postProcessingComms, commsOut)
++	runClassifier, postProcess := goconfig.ThermalMotionForComms(enable, commsOut)
+ 
+ 	// Only the keys set here are changed, the rest of the section is kept.
+ 	thermalMotion, ok := newConfig[goconfig.ThermalMotionKey].(map[string]any)
+ 	if !ok {
+ 		thermalMotion = map[string]any{}
+ 	}
+-	if !enable {
+-		thermalMotion["run-classifier"] = false
+-		thermalMotion["postprocess"] = false
+-		log.Info("comms is disabled, disabling run-classifier and postprocess in thermal-motion")
+-	} else if postProcess {
+-		thermalMotion["run-classifier"] = true
+-		thermalMotion["postprocess"] = true
+-		log.Infof("comms-out is %s, enabling run-classifier and postprocess in thermal-motion", commsOut)
+-	} else {
+-		thermalMotion["run-classifier"] = true
+-		thermalMotion["postprocess"] = false
+-		log.Infof("comms-out is %s, enabling run-classifier and disabling postprocess in thermal-motion", commsOut)
+-	}
++	thermalMotion["run-classifier"] = runClassifier
++	thermalMotion["postprocess"] = postProcess
++	log.Infof("comms enabled %v, comms-out is %q: setting run-classifier %v and postprocess %v in thermal-motion", enable, commsOut, runClassifier, postProcess)
+ 	newConfig[goconfig.ThermalMotionKey] = thermalMotion
+ }
+ 
+@@ -698,7 +687,12 @@ func (api *ManagementAPI) SetConfig(w http.ResponseWriter, r *http.Request) {
+ 		api.ensurePowerModeForComms(newConfig)
+ 	}
+ 	// After the above, which look at whether the comms section was given.
+-	moveLegacyTrapSettings(newConfig)
++	var currentComms goconfig.Comms
++	if err := api.config.Unmarshal(goconfig.CommsKey, &currentComms); err != nil {
++		serverError(&w, err)
++		return
++	}
++	moveLegacyTrapSettings(newConfig, currentComms.CommsOut)
+ 
+ 	if err := api.checkTrapProgram(newConfig); err != nil {
+ 		badRequest(&w, err)
+@@ -778,7 +772,12 @@ func (api *ManagementAPI) GetConfig(w http.ResponseWriter, r *http.Request) {
+ 		serverError(&w, fmt.Errorf("unexpected comms config type %T", values[goconfig.CommsKey]))
+ 		return
+ 	}
+-	values[goconfig.CommsKey] = newLegacyComms(*comms, trap)
++	legacy := newLegacyComms(*comms, trap)
++	if !fromManagementInterface && legacy.CommsOut == goconfig.CommsOutTrapControl {
++		// Sidekick only knows trap control as "uart".
++		legacy.CommsOut = goconfig.CommsOutLegacyUART
++	}
++	values[goconfig.CommsKey] = legacy
+ 
+ 	configValuesCC := map[string]interface{}{}
+ 	for k, v := range values {
+diff --git a/api/legacytrap.go b/api/legacytrap.go
+index 193f817..916b3b3 100644
+--- a/api/legacytrap.go
++++ b/api/legacytrap.go
+@@ -21,11 +21,21 @@ var legacyCommsTrapKeys = map[string]string{
+ 
+ // moveLegacyTrapSettings moves trap settings set in the comms section of newConfig,
+ // keyed by section, to the trap section. Settings also given in the trap section win.
+-func moveLegacyTrapSettings(newConfig map[string]any) {
++// The exception is trap-species when the output is at-esl, which isn't a trap and has its
++// own list in the comms section: it's renamed there to target-species. The output is the
++// one in newConfig's comms section, or currentCommsOut if that doesn't set it.
++func moveLegacyTrapSettings(newConfig map[string]any, currentCommsOut string) {
+ 	comms, ok := newConfig[goconfig.CommsKey].(map[string]any)
+ 	if !ok {
+ 		return
+ 	}
++	commsOut := currentCommsOut
++	if given, ok := comms["comms-out"].(string); ok {
++		// Sidekick's "uart" is trap-control.
++		commsOut = goconfig.NormaliseCommsOut(given)
++		comms["comms-out"] = commsOut
++	}
++	atESL := commsOut == goconfig.CommsOutAtESL
+ 	commsLen := len(comms)
+ 	trap := map[string]any{}
+ 	for commsKey, trapKey := range legacyCommsTrapKeys {
+@@ -41,6 +51,12 @@ func moveLegacyTrapSettings(newConfig map[string]any) {
+ 			// Sidekick sends no species as null.
+ 			value = map[string]any{}
+ 		}
++		if commsKey == "trap-species" && atESL {
++			if _, ok := comms["target-species"]; !ok {
++				comms["target-species"] = value
++			}
++			continue
++		}
+ 		trap[trapKey] = value
+ 	}
+ 	if value, ok := comms["trap-enabled-by-default"]; ok {
+@@ -84,11 +100,17 @@ type legacyComms struct {
+ 	ProtectDuration      time.Duration
+ }
+ 
++// newLegacyComms is the comms section as Sidekick reads it, with the trap settings in it.
+ func newLegacyComms(comms goconfig.Comms, trap goconfig.Trap) legacyComms {
++	targetSpecies := trap.TargetSpecies
++	if comms.CommsOut == goconfig.CommsOutAtESL {
++		// at-esl has its own list, which Sidekick reads as it did before it moved.
++		targetSpecies = comms.TargetSpecies
++	}
+ 	return legacyComms{
+ 		Comms:                comms,
+ 		TrapEnabledByDefault: trap.EnabledByDefault(),
+-		TrapSpecies:          trap.TargetSpecies,
++		TrapSpecies:          targetSpecies,
+ 		TrapDuration:         trap.TrapDuration,
+ 		ProtectSpecies:       trap.ProtectSpecies,
+ 		ProtectDuration:      trap.ProtectDuration,
+diff --git a/api/legacytrap_test.go b/api/legacytrap_test.go
+index 9af5c80..5a0b26a 100644
+--- a/api/legacytrap_test.go
++++ b/api/legacytrap_test.go
+@@ -12,6 +12,7 @@ import (
+ func TestMoveLegacyTrapSettings(t *testing.T) {
+ 	for _, test := range []struct {
+ 		name      string
++		commsOut  string
+ 		newConfig string
+ 		want      string
+ 	}{
+@@ -20,10 +21,39 @@ func TestMoveLegacyTrapSettings(t *testing.T) {
+ 			newConfig: `{"comms": {"enable": true, "comms-out": "uart", "trap-enabled-by-default": false,
+ 				"trap-species": {"possum": 80}, "trap-duration": "2m0s",
+ 				"protect-species": null, "protect-duration": "5m0s"}}`,
+-			want: `{"comms": {"enable": true, "comms-out": "uart"},
++			want: `{"comms": {"enable": true, "comms-out": "trap-control"},
+ 				"trap": {"default-state": "safe", "target-species": {"possum": 80}, "trap-duration": "2m0s",
+ 				"protect-species": {}, "protect-duration": "5m0s"}}`,
+ 		},
++		{
++			name: "at-esl has its own species list",
++			newConfig: `{"comms": {"enable": true, "comms-out": "at-esl", "trap-species": {"possum": 80},
++				"protect-species": {"kiwi": 90}}}`,
++			want: `{"comms": {"enable": true, "comms-out": "at-esl", "target-species": {"possum": 80}},
++				"trap": {"protect-species": {"kiwi": 90}}}`,
++		},
++		{
++			name:      "Sidekick's uart is trap-control",
++			newConfig: `{"comms": {"comms-out": "uart", "trap-species": {"possum": 80}}}`,
++			want:      `{"comms": {"comms-out": "trap-control"}, "trap": {"target-species": {"possum": 80}}}`,
++		},
++		{
++			name:      "the output is the current one when not given",
++			commsOut:  "at-esl",
++			newConfig: `{"comms": {"trap-species": {"possum": 80}}}`,
++			want:      `{"comms": {"target-species": {"possum": 80}}}`,
++		},
++		{
++			name:      "the output given wins over the current one",
++			commsOut:  "at-esl",
++			newConfig: `{"comms": {"comms-out": "simple", "trap-species": {"possum": 80}}}`,
++			want:      `{"comms": {"comms-out": "simple"}, "trap": {"target-species": {"possum": 80}}}`,
++		},
++		{
++			name:      "target species given in comms win",
++			newConfig: `{"comms": {"comms-out": "at-esl", "trap-species": {"possum": 80}, "target-species": {"cat": 50}}}`,
++			want:      `{"comms": {"comms-out": "at-esl", "target-species": {"cat": 50}}}`,
++		},
+ 		{
+ 			name:      "only trap settings",
+ 			newConfig: `{"comms": {"trap-enabled-by-default": true}}`,
+@@ -63,7 +93,7 @@ func TestMoveLegacyTrapSettings(t *testing.T) {
+ 			if err := json.Unmarshal([]byte(test.want), &want); err != nil {
+ 				t.Fatal(err)
+ 			}
+-			moveLegacyTrapSettings(newConfig)
++			moveLegacyTrapSettings(newConfig, test.commsOut)
+ 			if !reflect.DeepEqual(newConfig, want) {
+ 				t.Errorf("got %v, want %v", newConfig, want)
+ 			}
+@@ -84,14 +114,26 @@ func TestLegacyComms(t *testing.T) {
+ 	if err := json.Unmarshal(b, &got); err != nil {
+ 		t.Fatal(err)
+ 	}
++	// at-esl reads and writes its list in comms, where it's called target-species.
++	atESL, err := json.Marshal(newLegacyComms(goconfig.Comms{CommsOut: "at-esl", TargetSpecies: map[string]int32{"cat": 60}}, trap))
++	if err != nil {
++		t.Fatal(err)
++	}
++	var gotATESL map[string]any
++	if err := json.Unmarshal(atESL, &gotATESL); err != nil {
++		t.Fatal(err)
++	}
++	if !reflect.DeepEqual(gotATESL["TrapSpecies"], map[string]any{"cat": float64(60)}) {
++		t.Errorf("at-esl species: %v", gotATESL["TrapSpecies"])
++	}
+ 	// As Sidekick reads them: durations in nanoseconds, species as maps.
+ 	want := map[string]any{
+ 		"Enable": true, "CommsOut": "uart", "Bluetooth": false, "PowerOutput": "", "PowerUpDuration": float64(0),
+-		"TrapEnabledByDefault": false,
+-		"TrapSpecies":          map[string]any{"possum": float64(80)},
+-		"TrapDuration":         float64(2 * time.Minute),
+-		"ProtectSpecies":       nil,
+-		"ProtectDuration":      float64(time.Minute),
++		"TargetSpecies": nil, "Updated": nil, "TrapEnabledByDefault": false,
++		"TrapSpecies":     map[string]any{"possum": float64(80)},
++		"TrapDuration":    float64(2 * time.Minute),
++		"ProtectSpecies":  nil,
++		"ProtectDuration": float64(time.Minute),
+ 	}
+ 	if !reflect.DeepEqual(got, want) {
+ 		t.Errorf("got %v, want %v", got, want)
+diff --git a/html/config.html b/html/config.html
+index 0565eb0..6559b14 100644
+--- a/html/config.html
++++ b/html/config.html
+@@ -162,7 +162,6 @@
+                                         <select class="form-select" id="input-comms-type-select" onchange="updatePowerModeState()">
+                                             <option selected>Select Comms type</option>
+                                             <option>simple</option>
+-                                            <option>uart</option>
+                                             <option>at-esl</option>
+                                             <option>trap-control</option>
+                                         </select>

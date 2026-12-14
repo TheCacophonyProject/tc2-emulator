@@ -1,0 +1,104 @@
+diff --git a/internal/tc2-hat-comms/at-esl.go b/internal/tc2-hat-comms/at-esl.go
+index 369f6ed..b4a79ca 100644
+--- a/internal/tc2-hat-comms/at-esl.go
++++ b/internal/tc2-hat-comms/at-esl.go
+@@ -33,6 +33,33 @@ var (
+ 	atPostRegTimeout = 2000 * time.Millisecond
+ )
+ 
++// lockoutMinuteEnv, if set to a number of seconds, makes the lockouts' "minutes" that many
++// seconds long, so lockouts of a minute or more can be tested without waiting for them.
++// The node's registers are still in minutes. It's not set on a camera.
++const lockoutMinuteEnv = "TC2_AT_ESL_MINUTE_SECONDS"
++
++// lockoutMinute is how long a lockout minute is.
++var lockoutMinute = lockoutMinuteFromEnv()
++
++func lockoutMinuteFromEnv() time.Duration {
++	value := os.Getenv(lockoutMinuteEnv)
++	if value == "" {
++		return time.Minute
++	}
++	seconds, err := strconv.ParseFloat(value, 64)
++	if err != nil || seconds <= 0 {
++		log.Warnf("Ignoring invalid %s %q", lockoutMinuteEnv, value)
++		return time.Minute
++	}
++	log.Warnf("Lockout minutes are %v seconds long (%s)", seconds, lockoutMinuteEnv)
++	return time.Duration(seconds * float64(time.Second))
++}
++
++// minutesSince is how many minutes it is since t, as lockouts count them (see lockoutMinute).
++func minutesSince(t time.Time) float64 {
++	return float64(time.Since(t)) / float64(lockoutMinute)
++}
++
+ type ATESLMessenger struct {
+ 	BaudRate    int
+ 	TrapSpecies map[string]int32
+@@ -123,7 +150,7 @@ func processATESL(config *CommsConfig, testClassification *TestClassification, e
+ func (a ATESLMessenger) processBatteryEvent(b batteryEvent, l *ATESLLastBattery) error {
+ 	log.Infof("Processing battery event: %+v", b)
+ 
+-	lastBattery := time.Since(l.When).Minutes()
++	lastBattery := minutesSince(l.When)
+ 	log.Infof("Last battery reading %v minutes ago (lockout %v at %v)", lastBattery, l.Lockout, l.When)
+ 
+ 	// It's a battery reading, but within the event lockout - skip notifying
+@@ -158,7 +185,7 @@ func (a ATESLMessenger) processTrackingEvent(t trackingEvent, l *ATESLLastPredic
+ 	// The ESL API also assumes all events are 'now' so we also need to extend that to be able to provide
+ 	// the age in seconds/minutes if the age is over some reasonable threshold - maybe 2-5mins.
+ 
+-	lastPrediction := time.Since(l.When).Minutes()
++	lastPrediction := minutesSince(l.When)
+ 	log.Debugf("Last prediction %v minutes ago (lockout %v at %v)", lastPrediction, l.Lockout, l.When)
+ 
+ 	// It's a prediction frame, but within the event lockout - skip notifying
+diff --git a/internal/tc2-hat-comms/at-esl_lockout_test.go b/internal/tc2-hat-comms/at-esl_lockout_test.go
+new file mode 100644
+index 0000000..16aed39
+--- /dev/null
++++ b/internal/tc2-hat-comms/at-esl_lockout_test.go
+@@ -0,0 +1,42 @@
++package comms
++
++import (
++	"testing"
++	"time"
++)
++
++func TestLockoutMinuteFromEnv(t *testing.T) {
++	tests := []struct {
++		name  string
++		value string
++		want  time.Duration
++	}{
++		{"unset", "", time.Minute},
++		{"seconds", "10", 10 * time.Second},
++		{"fraction", "0.5", 500 * time.Millisecond},
++		{"zero", "0", time.Minute},
++		{"negative", "-3", time.Minute},
++		{"not a number", "soon", time.Minute},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			t.Setenv(lockoutMinuteEnv, tt.value)
++			if got := lockoutMinuteFromEnv(); got != tt.want {
++				t.Errorf("lockoutMinuteFromEnv() = %v, want %v", got, tt.want)
++			}
++		})
++	}
++}
++
++func TestMinutesSince(t *testing.T) {
++	defer func(m time.Duration) { lockoutMinute = m }(lockoutMinute)
++
++	lockoutMinute = time.Minute
++	if got := minutesSince(time.Now().Add(-90 * time.Second)); got < 1.49 || got > 1.51 {
++		t.Errorf("with 60s minutes, 90s ago is %v minutes, want 1.5", got)
++	}
++	lockoutMinute = 10 * time.Second
++	if got := minutesSince(time.Now().Add(-25 * time.Second)); got < 2.49 || got > 2.51 {
++		t.Errorf("with 10s minutes, 25s ago is %v minutes, want 2.5", got)
++	}
++}

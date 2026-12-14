@@ -115,7 +115,9 @@ impl TrapPageStatus {
     pub fn connected(self) -> anyhow::Result<TrapStatus> {
         match self {
             TrapPageStatus::Connected(status) => Ok(status),
-            TrapPageStatus::Connecting { connection } => anyhow::bail!("still connecting to the trap: {connection}"),
+            TrapPageStatus::Connecting { connection } => {
+                anyhow::bail!("still connecting to the trap: {connection}")
+            }
         }
     }
 }
@@ -193,7 +195,10 @@ impl FaultsPatch {
 
     /// Ignoring the next `count` requests of type `kind`, as lost lines.
     pub fn drop(kind: &str, count: u32) -> Self {
-        FaultsPatch { drop: Some(BTreeMap::from([(kind.to_string(), count)])), ..Default::default() }
+        FaultsPatch {
+            drop: Some(BTreeMap::from([(kind.to_string(), count)])),
+            ..Default::default()
+        }
     }
 
     /// Sending the next `count` replies with a bad checksum.
@@ -267,7 +272,11 @@ impl Trap {
 
     /// The messages after `since` that went `dir`, as `TYPE` or `TYPE payload`.
     pub fn messages(since: LogSeq, dir: LogDir) -> anyhow::Result<Vec<String>> {
-        Ok(Self::log(since)?.iter().filter(|entry| entry.dir == dir).filter_map(LogEntry::text).collect())
+        Ok(Self::log(since)?
+            .iter()
+            .filter(|entry| entry.dir == dir)
+            .filter_map(LogEntry::text)
+            .collect())
     }
 
     /// The messages after `since`, as logged.
@@ -413,7 +422,11 @@ impl TryFrom<u8> for Confidence {
     type Error = String;
 
     fn try_from(percent: u8) -> Result<Self, Self::Error> {
-        if percent <= 100 { Ok(Confidence(percent)) } else { Err(format!("a confidence of {percent}%")) }
+        if percent <= 100 {
+            Ok(Confidence(percent))
+        } else {
+            Err(format!("a confidence of {percent}%"))
+        }
     }
 }
 
@@ -528,23 +541,34 @@ pub enum CommsOut {
 }
 
 /// The device's `[comms]` keys, as Sidekick writes them with [`crate::Managementd::set_comms`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct CommsSettings {
     pub enable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comms_out: Option<CommsOut>,
+    /// The species at-esl sends, as Sidekick writes them: `trap-species`, which managementd
+    /// keeps in `[comms]` as `target-species` while the output is at-esl (and moves to
+    /// `[trap]` for the others).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trap_species: Option<SpeciesConfidences>,
 }
 
 impl CommsSettings {
     /// Comms off, leaving the output as it is.
     pub fn off() -> Self {
-        CommsSettings { enable: false, comms_out: None }
+        CommsSettings { enable: false, comms_out: None, trap_species: None }
     }
 
     /// Comms on, running `output`.
     pub fn on(output: CommsOut) -> Self {
-        CommsSettings { enable: true, comms_out: Some(output) }
+        CommsSettings { enable: true, comms_out: Some(output), trap_species: None }
+    }
+
+    /// Also sets the species `at-esl` sends (`trap-species`, as Sidekick calls them).
+    pub fn with_species(mut self, species: SpeciesConfidences) -> Self {
+        self.trap_species = Some(species);
+        self
     }
 }
 
@@ -561,6 +585,11 @@ pub struct CommsConfig {
     pub power_output: String,
     #[serde(deserialize_with = "go_nanoseconds")]
     pub power_up_duration: Duration,
+    /// at-esl's species: `[comms] target-species`.
+    #[serde(deserialize_with = "null_as_empty")]
+    pub target_species: SpeciesConfidences,
+    /// When the section was last changed; None when it never was.
+    pub updated: Option<DateTime<Utc>>,
     pub trap_enabled_by_default: bool,
     #[serde(deserialize_with = "null_as_empty")]
     pub trap_species: SpeciesConfidences,
@@ -681,7 +710,9 @@ fn empty_as_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Co
 }
 
 /// A Go map, which encoding/json writes as `null` when it's nil.
-fn null_as_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<SpeciesConfidences, D::Error> {
+fn null_as_empty<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SpeciesConfidences, D::Error> {
     Ok(Option::<SpeciesConfidences>::deserialize(deserializer)?.unwrap_or_default())
 }
 
@@ -699,7 +730,10 @@ mod tests {
 
     #[test]
     fn confidences_are_percentages() {
-        assert_eq!(serde_json::from_value::<Confidence>(json!(80)).unwrap(), Confidence::percent(80));
+        assert_eq!(
+            serde_json::from_value::<Confidence>(json!(80)).unwrap(),
+            Confidence::percent(80)
+        );
         assert!(serde_json::from_value::<Confidence>(json!(101)).is_err());
         assert_eq!(serde_json::to_value(Confidence::percent(80)).unwrap(), json!(80));
     }

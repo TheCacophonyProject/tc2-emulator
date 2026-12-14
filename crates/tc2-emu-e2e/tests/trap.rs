@@ -8,17 +8,17 @@
 
 mod common;
 
+use chrono::{DateTime, Utc};
 use common::{
     CHECK_INTERVAL, DURATION, NO_CHANGE, SLACK, TIMEOUT, classify, set_portal_trap, set_up_comms,
     wait_for_classifier_labels, wait_for_event,
 };
-use chrono::{DateTime, Utc};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use tc2_emu_e2e::{
-    CagePhase, CommsOut, CommsSettings, Confidence, DeviceTrapSettings, FaultsPatch, Guest, HistoryDir, LogDir, LogSeq,
-    PortalTrapSettings, Species, SpoolConfig, SpoolState, TestDevice, Trap, TrapPageStatus, TrapStatus, UartDevice,
-    wait_for,
+    CagePhase, CommsOut, CommsSettings, Confidence, DeviceTrapSettings, FaultsPatch, Guest,
+    HistoryDir, LogDir, LogSeq, PortalTrapSettings, Species, SpoolConfig, SpoolState, TestDevice,
+    Trap, TrapPageStatus, TrapStatus, UartDevice, wait_for,
 };
 
 /// Waits for a message after `since` that went `dir` (from the camera or to it) that
@@ -27,7 +27,12 @@ use tc2_emu_e2e::{
 /// The log is read once per try, so the place returned is the message's own: taking a
 /// mark and reading the messages separately would miss a message arriving in between,
 /// leaving it after the mark as well as matched.
-fn wait_for_message(what: &str, since: LogSeq, dir: LogDir, matches: impl Fn(&str) -> bool) -> anyhow::Result<LogSeq> {
+fn wait_for_message(
+    what: &str,
+    since: LogSeq,
+    dir: LogDir,
+    matches: impl Fn(&str) -> bool,
+) -> anyhow::Result<LogSeq> {
     wait_for(what, TIMEOUT, || {
         Ok(Trap::log(since)?
             .into_iter()
@@ -38,12 +43,20 @@ fn wait_for_message(what: &str, since: LogSeq, dir: LogDir, matches: impl Fn(&st
 }
 
 /// A request the trap got from the camera.
-fn wait_for_request(what: &str, since: LogSeq, matches: impl Fn(&str) -> bool) -> anyhow::Result<LogSeq> {
+fn wait_for_request(
+    what: &str,
+    since: LogSeq,
+    matches: impl Fn(&str) -> bool,
+) -> anyhow::Result<LogSeq> {
     wait_for_message(what, since, LogDir::Received, matches)
 }
 
 /// A message the trap sent the camera.
-fn wait_for_sent(what: &str, since: LogSeq, matches: impl Fn(&str) -> bool) -> anyhow::Result<LogSeq> {
+fn wait_for_sent(
+    what: &str,
+    since: LogSeq,
+    matches: impl Fn(&str) -> bool,
+) -> anyhow::Result<LogSeq> {
     wait_for_message(what, since, LogDir::Sent, matches)
 }
 
@@ -56,7 +69,11 @@ fn enable_requests(since: LogSeq) -> anyhow::Result<Vec<String>> {
 }
 
 /// Waits for the trap page to have the trap's status, satisfying `check`, and returns it.
-fn wait_for_status(device: &TestDevice, what: &str, check: impl Fn(&TrapStatus) -> bool) -> anyhow::Result<TrapStatus> {
+fn wait_for_status(
+    device: &TestDevice,
+    what: &str,
+    check: impl Fn(&TrapStatus) -> bool,
+) -> anyhow::Result<TrapStatus> {
     wait_for(what, TIMEOUT, || match device.managementd.trap_status()? {
         TrapPageStatus::Connected(status) => Ok(check(&status).then_some(status)),
         TrapPageStatus::Connecting { .. } => Ok(None),
@@ -101,14 +118,19 @@ fn set_up(
     device_trap: DeviceTrapSettings,
     prepare: impl FnOnce() -> anyhow::Result<()>,
 ) -> anyhow::Result<Setup> {
-    let comms = set_up_comms(&portal, &device_trap, UartDevice::Trap, CommsOut::TrapControl, || {
-        prepare()?;
-        Trap::mark()
-    })?;
+    let comms =
+        set_up_comms(&portal, &device_trap, UartDevice::Trap, CommsOut::TrapControl, || {
+            prepare()?;
+            Trap::mark()
+        })?;
     let before_comms = comms.prepared;
-    let connected = wait_for_request("tc2-hat-comms to connect to the trap", before_comms, |m| m == "PING")?;
+    let connected =
+        wait_for_request("tc2-hat-comms to connect to the trap", before_comms, |m| m == "PING")?;
     let startup = if portal.enabled_by_default() { "ENABLE 300" } else { "DISABLE" };
-    let mark = wait_for_request(&format!("the trap to be set to {startup} at startup"), connected, |m| m == startup)?;
+    let mark =
+        wait_for_request(&format!("the trap to be set to {startup} at startup"), connected, |m| {
+            m == startup
+        })?;
     wait_for_classifier_labels()?;
     Ok(Setup { device: comms.device, start: comms.start, before_comms, mark })
 }
@@ -178,9 +200,11 @@ fn portal_trap_settings_control_the_trap() -> anyhow::Result<()> {
     wait_for_event("trapTriggered", start)?;
 
     // Turned off on the portal: disabled, and a possum doesn't enable it.
-    let off = PortalTrapSettings::armed().target(Species::Possum, Confidence::percent(80)).disabled();
+    let off =
+        PortalTrapSettings::armed().target(Species::Possum, Confidence::percent(80)).disabled();
     set_portal_trap(&device, &off)?;
-    let mark = wait_for_request("the trap to be disabled when turned off", mark, |m| m == "DISABLE")?;
+    let mark =
+        wait_for_request("the trap to be disabled when turned off", mark, |m| m == "DISABLE")?;
     classify(Species::Possum, Confidence::percent(95))?;
     sleep(NO_CHANGE);
     assert_eq!(enable_requests(mark)?, Vec::<String>::new(), "a possum with the trap turned off");
@@ -196,11 +220,16 @@ fn portal_trap_settings_control_the_trap() -> anyhow::Result<()> {
 /// nothing comes in.
 #[test]
 #[ignore = "needs a running emulator and API; run with `make e2e`"]
-fn armed_trap_is_disabled_by_a_protected_species_until_the_protect_duration_passes() -> anyhow::Result<()> {
+fn armed_trap_is_disabled_by_a_protected_species_until_the_protect_duration_passes()
+-> anyhow::Result<()> {
     let portal = PortalTrapSettings::armed()
         .target(Species::Possum, Confidence::percent(80))
         .protect(Species::Kiwi, Confidence::percent(70));
-    let durations = DeviceTrapSettings { trap_duration: DURATION, protect_duration: DURATION, ..Default::default() };
+    let durations = DeviceTrapSettings {
+        trap_duration: DURATION,
+        protect_duration: DURATION,
+        ..Default::default()
+    };
     let Setup { device, mark, .. } = set_up(portal, durations, || Ok(()))?;
 
     // Already enabled, so a species to trap changes nothing.
@@ -217,10 +246,15 @@ fn armed_trap_is_disabled_by_a_protected_species_until_the_protect_duration_pass
     assert_eq!(enable_requests(mark)?, Vec::<String>::new(), "a possum while protecting a kiwi");
 
     // Enabled again once the protect duration has passed.
-    wait_for_request("the trap to be enabled after the protect duration", mark, |m| m == "ENABLE 300")?;
+    wait_for_request("the trap to be enabled after the protect duration", mark, |m| {
+        m == "ENABLE 300"
+    })?;
     let protected = kiwi.elapsed();
     println!("Protected for {protected:?}");
-    assert!(protected >= DURATION - SLACK, "enabled after {protected:?}, before the protect duration");
+    assert!(
+        protected >= DURATION - SLACK,
+        "enabled after {protected:?}, before the protect duration"
+    );
     assert!(protected <= DURATION + CHECK_INTERVAL + SLACK, "enabled after {protected:?}");
 
     device.managementd.set_comms(CommsSettings::off())?;
@@ -239,7 +273,11 @@ fn safe_trap_is_enabled_by_a_target_species_until_the_trap_duration_passes() -> 
     let portal = PortalTrapSettings::safe()
         .target(Species::Possum, Confidence::percent(80))
         .protect(Species::Kiwi, Confidence::percent(70));
-    let durations = DeviceTrapSettings { trap_duration: duration, protect_duration: duration, ..Default::default() };
+    let durations = DeviceTrapSettings {
+        trap_duration: duration,
+        protect_duration: duration,
+        ..Default::default()
+    };
     let Setup { device, mark, .. } = set_up(portal, durations, || Ok(()))?;
 
     classify(Species::Possum, Confidence::percent(90))?;
@@ -256,7 +294,9 @@ fn safe_trap_is_enabled_by_a_target_species_until_the_trap_duration_passes() -> 
         "disabled before the second possum was sent, {:?} after the first",
         first.elapsed()
     );
-    let mark = wait_for_request("the trap to be disabled after the trap duration", mark, |m| m == "DISABLE")?;
+    let mark = wait_for_request("the trap to be disabled after the trap duration", mark, |m| {
+        m == "DISABLE"
+    })?;
     let (since_first, since_second) = (first.elapsed(), second.elapsed());
     println!("Enabled for {since_first:?}, {since_second:?} after the second possum");
     assert!(since_second >= duration - SLACK, "disabled {since_second:?} after the second possum");
@@ -272,7 +312,9 @@ fn safe_trap_is_enabled_by_a_target_species_until_the_trap_duration_passes() -> 
     // Once the kiwi is no longer protected, a possum enables it.
     sleep((duration + Duration::from_secs(1)).saturating_sub(kiwi.elapsed()));
     classify(Species::Possum, Confidence::percent(90))?;
-    wait_for_request("a possum to enable the trap after the protect duration", mark, |m| m == "ENABLE 300")?;
+    wait_for_request("a possum to enable the trap after the protect duration", mark, |m| {
+        m == "ENABLE 300"
+    })?;
 
     device.managementd.set_comms(CommsSettings::off())?;
     Ok(())
@@ -305,7 +347,11 @@ fn management_interface_controls_the_trap() -> anyhow::Result<()> {
     ui.trap_action("door/1/open")?;
     wait_for_sent("the door to open", mark, |m| m == "DOOR_OPENED 1")?;
     let status = ui.trap_status()?.connected()?;
-    assert_eq!((status.state, status.request.as_deref()), (SpoolState::Manual, Some("OPEN_DOOR_1")), "{status:?}");
+    assert_eq!(
+        (status.state, status.request.as_deref()),
+        (SpoolState::Manual, Some("OPEN_DOOR_1")),
+        "{status:?}"
+    );
     ui.trap_action("stop")?;
     wait_for_sent("the trap to stop", mark, |m| m == "STOPPED")?;
     for kind in ["trapManualMode", "trapDoorOpened", "trapStopped"] {
@@ -370,9 +416,16 @@ fn cage_holds_the_animal_until_told_what_to_do() -> anyhow::Result<()> {
     Trap::motion()?;
     wait_for_sent("the trap to trigger", mark, |m| m == "TRIGGERED")?;
     let status = ui.trap_status()?.connected()?;
-    assert_eq!((status.state, status.cage_phase), (SpoolState::Cage, Some(CagePhase::WaitingForEntry)), "{status:?}");
+    assert_eq!(
+        (status.state, status.cage_phase),
+        (SpoolState::Cage, Some(CagePhase::WaitingForEntry)),
+        "{status:?}"
+    );
     let error = ui.trap_action("cage/hold").unwrap_err().to_string();
-    assert!(error.contains("CAGE_HOLD can't be used while the cage is WAITING_FOR_ENTRY"), "{error}");
+    assert!(
+        error.contains("CAGE_HOLD can't be used while the cage is WAITING_FOR_ENTRY"),
+        "{error}"
+    );
 
     // Caught: held until told what to do.
     Trap::cage_entry()?;
@@ -383,7 +436,9 @@ fn cage_holds_the_animal_until_told_what_to_do() -> anyhow::Result<()> {
     let status = ui.trap_status()?.connected()?;
     assert_eq!(status.cage_phase, Some(CagePhase::Exiting), "{status:?}");
     ui.trap_action("cage/killed")?;
-    wait_for_sent("the cage to finish", mark, |m| m == r#"CAGE_FINISHED {"Action":"KILL","Result":"KILLED"}"#)?;
+    wait_for_sent("the cage to finish", mark, |m| {
+        m == r#"CAGE_FINISHED {"Action":"KILL","Result":"KILLED"}"#
+    })?;
     wait_for_status(&device, "the trap to be armed again", armed_with_cage_idle)?;
 
     // Nobody says what to do: released after the hold, and done after the wait.
@@ -392,13 +447,27 @@ fn cage_holds_the_animal_until_told_what_to_do() -> anyhow::Result<()> {
     wait_for_sent("the trap to trigger again", mark, |m| m == "TRIGGERED")?;
     Trap::cage_entry()?;
     let held = Instant::now();
-    wait_for_sent("the animal to be released", mark, |m| m.starts_with(r#"CAGE_RELEASING {"Reason":"timeout""#))?;
+    wait_for_sent("the animal to be released", mark, |m| {
+        m.starts_with(r#"CAGE_RELEASING {"Reason":"timeout""#)
+    })?;
     let hold = Duration::from_secs(18);
     assert!(held.elapsed() >= hold - Duration::from_secs(1), "released after {:?}", held.elapsed());
-    wait_for_sent("the cage to time out", mark, |m| m == r#"CAGE_FINISHED {"Action":"RELEASE","Result":"TIMEOUT"}"#)?;
-    assert!(held.elapsed() >= hold * 2 - Duration::from_secs(1), "finished after {:?}", held.elapsed());
+    wait_for_sent("the cage to time out", mark, |m| {
+        m == r#"CAGE_FINISHED {"Action":"RELEASE","Result":"TIMEOUT"}"#
+    })?;
+    assert!(
+        held.elapsed() >= hold * 2 - Duration::from_secs(1),
+        "finished after {:?}",
+        held.elapsed()
+    );
 
-    for kind in ["trapCageCaptured", "trapCageHolding", "trapCageKilling", "trapCageReleasing", "trapCageFinished"] {
+    for kind in [
+        "trapCageCaptured",
+        "trapCageHolding",
+        "trapCageKilling",
+        "trapCageReleasing",
+        "trapCageFinished",
+    ] {
         wait_for_event(kind, start)?;
     }
     ui.set_comms(CommsSettings::off())?;
@@ -420,7 +489,8 @@ fn comms_recovers_from_a_faulty_trap() -> anyhow::Result<()> {
         Trap::delete_files()?;
         Trap::set_faults(&FaultsPatch::drop("DECOMPRESS", 1))
     };
-    let Setup { device, before_comms, .. } = set_up(portal, DeviceTrapSettings::default(), prepare)?;
+    let Setup { device, before_comms, .. } =
+        set_up(portal, DeviceTrapSettings::default(), prepare)?;
     let ui = &device.managementd;
 
     // The upload failed, tc2-hat-comms restarted, cleared out the half done upload and
@@ -428,7 +498,10 @@ fn comms_recovers_from_a_faulty_trap() -> anyhow::Result<()> {
     let received = Trap::messages(before_comms, LogDir::Received)?;
     assert!(received.iter().filter(|m| *m == "DELETE_TMP").count() >= 2, "{received:?}");
     let history = ui.trap_history()?;
-    assert!(history.iter().any(|e| e.dir == HistoryDir::Failed && e.kind == "DECOMPRESS"), "{history:?}");
+    assert!(
+        history.iter().any(|e| e.dir == HistoryDir::Failed && e.kind == "DECOMPRESS"),
+        "{history:?}"
+    );
     let files = Trap::state(LogSeq::END)?.files;
     assert!(files.len() > 10, "{:?}", files.keys());
 

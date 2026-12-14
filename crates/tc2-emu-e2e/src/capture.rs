@@ -30,8 +30,9 @@ pub struct Capture;
 impl Capture {
     /// The lines written after `since`.
     pub fn lines(since: LogSeq) -> anyhow::Result<Vec<CapturedLine>> {
-        let state: CaptureState =
-            send_json(Client::new().get(format!("{}/capture/state", uart_url())).query(&[("since", since)]))?;
+        let state: CaptureState = send_json(
+            Client::new().get(format!("{}/capture/state", uart_url())).query(&[("since", since)]),
+        )?;
         Ok(state.log)
     }
 
@@ -64,6 +65,7 @@ pub struct JsonOutClassification {
 impl CapturedLine {
     /// The line as a json-out message.
     pub fn json_out(&self) -> anyhow::Result<JsonOutMessage> {
-        serde_json::from_str(&self.line).with_context(|| format!("reading {:?} as a json-out message", self.line))
+        serde_json::from_str(&self.line)
+            .with_context(|| format!("reading {:?} as a json-out message", self.line))
     }
 }

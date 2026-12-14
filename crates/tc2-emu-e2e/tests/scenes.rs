@@ -33,6 +33,13 @@ fn a_scene_with_a_cat_is_recorded_and_a_held_frame_is_not() -> anyhow::Result<()
     device.managementd.set_always_on()?;
     lap("device set up, always on");
     assert_eq!(Scenes::status()?, "hold");
+    // An earlier test's recording (say a test recording) may still be waiting in the spool.
+    // Its upload would count as motion from the held frame, so let the uploader finish first.
+    wait_for("earlier recordings to be uploaded", Duration::from_secs(120), || {
+        let pending =
+            Guest::run("find /var/spool/cptv -maxdepth 1 -name '*.cptv' ! -name '*-snap.cptv'")?;
+        Ok(Some(()).filter(|_| pending.trim().is_empty()))
+    })?;
     let since = Guest::now()?;
 
     // Long enough for thermal-recorder to restart for the config change and run with
@@ -48,7 +55,8 @@ fn a_scene_with_a_cat_is_recorded_and_a_held_frame_is_not() -> anyhow::Result<()
     let recording = wait_for("the cat to be recorded", Duration::from_secs(240), || {
         let uploads = motion_uploads(since)?;
         let recordings = device.user.thermal_recordings(device.project_id, device.device_id)?;
-        Ok(Some(recordings).filter(|recordings| !uploads.is_empty() && recordings.len() > snapshots))
+        Ok(Some(recordings)
+            .filter(|recordings| !uploads.is_empty() && recordings.len() > snapshots))
     })?;
     lap("recorded");
     println!("Recordings on the API: {recording:#?}");

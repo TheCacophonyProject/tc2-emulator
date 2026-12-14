@@ -19,8 +19,8 @@ use common::{
 use std::thread::sleep;
 use std::time::Instant;
 use tc2_emu_e2e::{
-    Capture, CommsOut, CommsSettings, Confidence, DeviceTrapSettings, Guest, PortalTrapSettings, Species,
-    TestDevice, UartDevice, wait_for,
+    Capture, CommsOut, CommsSettings, Confidence, DeviceTrapSettings, Guest, PortalTrapSettings,
+    Species, TestDevice, UartDevice, wait_for,
 };
 
 /// GPIO14's level, if something is driving it as an output: what gpiolib's debugfs says,
@@ -30,7 +30,8 @@ fn output_level() -> anyhow::Result<Option<bool>> {
     let Some(line) = gpios.lines().find(|line| line.trim_start().starts_with("gpio-14 ")) else {
         return Ok(None);
     };
-    let state = line.rsplit_once(')').map_or("", |(_, state)| state).split_whitespace().collect::<Vec<_>>();
+    let state =
+        line.rsplit_once(')').map_or("", |(_, state)| state).split_whitespace().collect::<Vec<_>>();
     Ok(match state.as_slice() {
         ["out", "hi", ..] => Some(true),
         ["out", "lo", ..] => Some(false),
@@ -55,10 +56,22 @@ fn assert_level_stays(what: &str, high: bool) -> anyhow::Result<()> {
 
 /// A new device running the simple output with the portal's trap settings `portal` and
 /// trap and protect durations of `duration`, once it's driving GPIO14.
-fn set_up(portal: &PortalTrapSettings, duration: std::time::Duration) -> anyhow::Result<(TestDevice, chrono::DateTime<chrono::Utc>, tc2_emu_e2e::LogSeq)> {
-    let durations = DeviceTrapSettings { trap_duration: duration, protect_duration: duration, ..Default::default() };
-    let comms = set_up_comms(portal, &durations, UartDevice::Capture, CommsOut::Simple, Capture::mark)?;
-    wait_for_comms_log("the simple output to start", comms.comms_started, "Running simple output.")?;
+fn set_up(
+    portal: &PortalTrapSettings,
+    duration: std::time::Duration,
+) -> anyhow::Result<(TestDevice, chrono::DateTime<chrono::Utc>, tc2_emu_e2e::LogSeq)> {
+    let durations = DeviceTrapSettings {
+        trap_duration: duration,
+        protect_duration: duration,
+        ..Default::default()
+    };
+    let comms =
+        set_up_comms(portal, &durations, UartDevice::Capture, CommsOut::Simple, Capture::mark)?;
+    wait_for_comms_log(
+        "the simple output to start",
+        comms.comms_started,
+        "Running simple output.",
+    )?;
     wait_for_classifier_labels()?;
     Ok((comms.device, comms.start, comms.prepared))
 }
@@ -69,7 +82,8 @@ fn set_up(portal: &PortalTrapSettings, duration: std::time::Duration) -> anyhow:
 /// re-checks every 10s when nothing comes in. Nothing is written to the UART.
 #[test]
 #[ignore = "needs a running emulator and API; run with `make e2e`"]
-fn armed_output_is_lowered_by_a_protected_species_until_the_protect_duration_passes() -> anyhow::Result<()> {
+fn armed_output_is_lowered_by_a_protected_species_until_the_protect_duration_passes()
+-> anyhow::Result<()> {
     let portal = PortalTrapSettings::armed()
         .target(Species::Possum, Confidence::percent(80))
         .protect(Species::Kiwi, Confidence::percent(70));
@@ -87,7 +101,10 @@ fn armed_output_is_lowered_by_a_protected_species_until_the_protect_duration_pas
     let high = wait_for_level("the output to go high after the protect duration", true)?;
     let protected = high - kiwi;
     println!("Low for {protected:?}");
-    assert!(protected >= DURATION - SLACK, "high again after {protected:?}, before the protect duration");
+    assert!(
+        protected >= DURATION - SLACK,
+        "high again after {protected:?}, before the protect duration"
+    );
     assert!(protected <= DURATION + CHECK_INTERVAL + SLACK, "high again after {protected:?}");
 
     let written = Capture::lines(before_comms)?;
@@ -102,7 +119,8 @@ fn armed_output_is_lowered_by_a_protected_species_until_the_protect_duration_pas
 /// low and a possum doesn't raise it.
 #[test]
 #[ignore = "needs a running emulator and API; run with `make e2e`"]
-fn safe_output_is_raised_by_a_target_species_until_the_trap_duration_passes() -> anyhow::Result<()> {
+fn safe_output_is_raised_by_a_target_species_until_the_trap_duration_passes() -> anyhow::Result<()>
+{
     let duration = std::time::Duration::from_secs(20);
     let portal = PortalTrapSettings::safe()
         .target(Species::Possum, Confidence::percent(80))
@@ -125,9 +143,14 @@ fn safe_output_is_raised_by_a_target_species_until_the_trap_duration_passes() ->
 
     // Turned off on the portal: tc2-hat-comms restarts with the new settings.
     let since = Guest::now()?;
-    let off = PortalTrapSettings::safe().target(Species::Possum, Confidence::percent(80)).disabled();
+    let off =
+        PortalTrapSettings::safe().target(Species::Possum, Confidence::percent(80)).disabled();
     set_portal_trap(&device, &off)?;
-    wait_for_comms_log("tc2-hat-comms to restart with the trap turned off", since, "Running simple output.")?;
+    wait_for_comms_log(
+        "tc2-hat-comms to restart with the trap turned off",
+        since,
+        "Running simple output.",
+    )?;
     wait_for_classifier_labels()?;
     wait_for_level("the output to be low with the trap turned off", false)?;
     classify(Species::Possum, Confidence::percent(95))?;

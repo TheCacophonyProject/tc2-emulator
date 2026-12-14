@@ -4,4 +4,4 @@
 # (TC2_CONFIG_SYNC_DELAY), it waits that long after the config file changes before
 # syncing, rather than 10s, so that tests needn't wait.
 delay=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^tc2-emu\.config-sync-delay=//p')
-exec /usr/bin/cacophony-config-utils sync ${delay:+--sync-delay "$delay"} "$@"
+exec "$(dirname "$0")/cacophony-config-utils" sync ${delay:+--sync-delay "$delay"} "$@"

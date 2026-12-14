@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Builds tc2-firmware-emu, the emulated RP2040: the tc2-firmware release the pinned
-# tc2-agent ships, with guest/patches/tc2-firmware applied (they add the emulator
-# build of the firmware on its mocked HAL). Runs in the stubs builder container with
+# tc2-agent ships, built as the emulator (the firmware on its mocked HAL). Runs in the stubs builder container with
 # the repo at /src (see the Makefile).
 set -euo pipefail
 
@@ -19,7 +18,6 @@ echo "tc2-agent $AGENT_VERSION ships tc2-firmware $VERSION"
 SRC=$(mktemp -d)
 trap 'rm -rf "$SRC"' EXIT
 git clone -q --depth 1 --branch "v$VERSION" https://github.com/TheCacophonyProject/tc2-firmware "$SRC"
-git -C "$SRC" apply /src/guest/patches/tc2-firmware/*.patch
 
 cd "$SRC"
 # rust-toolchain.toml also asks for the RP2040's target, which this build doesn't need.

@@ -62,9 +62,12 @@ at-esl acts on `TrackingReprocessed` signals: the classifier's post-processing o
 finished recording, which managementd turns on (`[thermal-motion] postprocess`) for this
 output. `tc2-emu-track --reprocessed` sends one.
 
-Its species are `[trap] target-species` for now (guest patch tc2-hat-controller/0004),
-and it sends nothing while `[trap] enabled` is off. That's to change: it's meant to have
-its own list, independent of `[trap]` (see upstream-patches/README.md).
+It isn't a trap, so its species are `[comms] target-species`, not `[trap]`'s, and it doesn't
+depend on `[trap] enabled`. Sidekick writes them as `[comms] trap-species`, as it always has;
+managementd keeps that in `[comms]` as `target-species` while `comms-out` is `at-esl`, and
+moves it to `[trap]` for the other outputs. go-config's `MigrateLegacyComms`, which
+tc2-hat-comms runs at start, does the same for an older config file (guest patches go-config/0001,
+management-interface/0001 and tc2-hat-controller/0006).
 
 ## The simple output
 

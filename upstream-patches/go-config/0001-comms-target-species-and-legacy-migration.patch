@@ -1,0 +1,608 @@
+diff --git a/comms.go b/comms.go
+index 8e149c6..1dd553b 100644
+--- a/comms.go
++++ b/comms.go
+@@ -16,7 +16,11 @@
+ 
+ package config
+ 
+-import "time"
++import (
++	"fmt"
++	"slices"
++	"time"
++)
+ 
+ const CommsKey = "comms"
+ 
+@@ -42,7 +46,13 @@ type Comms struct {
+ 	PowerOutput     string        `mapstructure:"power-output"`      // "on", "off", "comms-only"
+ 	PowerUpDuration time.Duration `mapstructure:"power-up-duration"` // When PowerOutput is set to "comms-only" how long should it be powered up before sending data.
+ 
+-	// What the output does for the classifications is in the trap section.
++	// TargetSpecies are the species a non-trap output (at-esl) sends classifications of,
++	// with the confidence needed for each. The trap outputs use the trap section's list.
++	TargetSpecies map[string]int32 `mapstructure:"target-species"`
++
++	// What a trap output does for the classifications is in the trap section.
++
++	Updated any `mapstructure:"updated,omitempty"`
+ }
+ 
+ func DefaultComms() Comms {
+@@ -58,3 +68,141 @@ func commsMapToStruct(m map[string]interface{}) (interface{}, error) {
+ 	}
+ 	return s, nil
+ }
++
++// legacyCommsTrapKeys are the trap settings that were in the comms section before they
++// moved to the trap section, with their keys there. trap-enabled-by-default is handled
++// separately: it becomes the trap's default state.
++var legacyCommsTrapKeys = map[string]string{
++	"trap-species":     "target-species",
++	"protect-species":  "protect-species",
++	"trap-duration":    "trap-duration",
++	"protect-duration": "protect-duration",
++}
++
++// CommsOutAtESL is the comms output that sends the comms section's target species.
++const CommsOutAtESL = "at-esl"
++
++// CommsOutTrapControl is the comms output that controls a trap, which Sidekick calls "uart".
++const (
++	CommsOutTrapControl = "trap-control"
++	CommsOutLegacyUART  = "uart"
++)
++
++// NormaliseCommsOut is the comms output by its current name: "uart", what Sidekick writes
++// for trap control, is "trap-control".
++func NormaliseCommsOut(commsOut string) string {
++	if commsOut == CommsOutLegacyUART {
++		return CommsOutTrapControl
++	}
++	return commsOut
++}
++
++// MigrateLegacyComms moves the trap settings an older config file has in the comms
++// section: to the trap section, or to the comms section's target-species if the output is
++// at-esl, the only one that uses it. Settings already in the trap section win. It
++// writes the config if it changed anything, and reports whether it did.
++func (c *Config) MigrateLegacyComms() (bool, error) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if err := c.update(); err != nil {
++		return false, err
++	}
++	comms := copyAndInsensitiviseMap(c.v.GetStringMap(CommsKey))
++	trap := copyAndInsensitiviseMap(c.v.GetStringMap(TrapKey))
++	if !MoveLegacyCommsSettings(comms, trap) {
++		return false, nil
++	}
++	// Setting a section only replaces the keys it has, so take the moved ones out.
++	for legacyKey := range legacyCommsTrapKeys {
++		if err := c.unset(CommsKey + "." + legacyKey); err != nil {
++			return false, err
++		}
++	}
++	if err := c.unset(CommsKey + ".trap-enabled-by-default"); err != nil {
++		return false, err
++	}
++	for key, section := range map[string]map[string]any{CommsKey: comms, TrapKey: trap} {
++		// The updated time is set when the section is.
++		delete(section, "updated")
++		if err := c.validateAndSet(key, section); err != nil {
++			return false, fmt.Errorf("migrating the legacy comms settings, %s: %v", key, err)
++		}
++	}
++	if c.AutoWrite {
++		if err := c.write(); err != nil {
++			return false, err
++		}
++	}
++	return true, nil
++}
++
++// MoveLegacyCommsSettings renames a comms-out of uart to trap-control, and moves the trap
++// settings in comms to trap, or for trap-species
++// to comms' target-species when the output is at-esl, and reports whether it moved any.
++// Settings already in trap (or target-species in comms) win over the moved ones.
++func MoveLegacyCommsSettings(comms, trap map[string]any) bool {
++	changed := false
++	if commsOut, ok := comms["comms-out"].(string); ok && NormaliseCommsOut(commsOut) != commsOut {
++		comms["comms-out"] = NormaliseCommsOut(commsOut)
++		changed = true
++	}
++	atESL := comms["comms-out"] == CommsOutAtESL
++	for commsKey, trapKey := range legacyCommsTrapKeys {
++		value, ok := comms[commsKey]
++		if !ok {
++			continue
++		}
++		delete(comms, commsKey)
++		changed = true
++		if value == nil {
++			// Sidekick sends no species as null.
++			if trapKey != "target-species" && trapKey != "protect-species" {
++				continue
++			}
++			value = map[string]any{}
++		}
++		dest, key := trap, trapKey
++		if commsKey == "trap-species" && atESL {
++			dest, key = comms, "target-species"
++		}
++		if _, ok := dest[key]; !ok {
++			dest[key] = value
++		}
++	}
++	if value, ok := comms["trap-enabled-by-default"]; ok {
++		delete(comms, "trap-enabled-by-default")
++		changed = true
++		if enabled, ok := value.(bool); ok {
++			if _, ok := trap["default-state"]; !ok {
++				trap["default-state"] = TrapSafe
++				if enabled {
++					trap["default-state"] = TrapArmed
++				}
++			}
++		}
++	}
++	return changed
++}
++
++// PostProcessingComms are the comms outputs that need thermal-motion to run the classifier
++// and postprocess tracks.
++var PostProcessingComms = []string{"at-esl"}
++
++// LowPowerComms are the comms outputs that work in low power mode, any other needs medium or
++// high power.
++var LowPowerComms = []string{"at-esl"}
++
++// ThermalMotionForComms is what thermal-motion's run-classifier and postprocess should be
++// for comms being enabled or not, and its output: neither without comms, run-classifier
++// with it, and postprocess too for the outputs in PostProcessingComms.
++func ThermalMotionForComms(enable bool, commsOut string) (runClassifier, postProcess bool) {
++	if !enable {
++		return false, false
++	}
++	return true, slices.Contains(PostProcessingComms, commsOut)
++}
++
++// NeedsMediumPower is whether comms with this output needs more than low power mode.
++func NeedsMediumPower(enable bool, commsOut string) bool {
++	return enable && !slices.Contains(LowPowerComms, commsOut)
++}
+diff --git a/comms_test.go b/comms_test.go
+new file mode 100644
+index 0000000..4445fbf
+--- /dev/null
++++ b/comms_test.go
+@@ -0,0 +1,31 @@
++package config
++
++import (
++	"testing"
++
++	"github.com/stretchr/testify/assert"
++)
++
++func TestThermalMotionForComms(t *testing.T) {
++	for _, test := range []struct {
++		enable                bool
++		out                   string
++		runClassifier, postPr bool
++	}{
++		{false, "at-esl", false, false},
++		{false, "uart", false, false},
++		{true, "uart", true, false},
++		{true, "simple", true, false},
++		{true, "at-esl", true, true},
++	} {
++		run, post := ThermalMotionForComms(test.enable, test.out)
++		assert.Equal(t, test.runClassifier, run, "%v %s run-classifier", test.enable, test.out)
++		assert.Equal(t, test.postPr, post, "%v %s postprocess", test.enable, test.out)
++	}
++}
++
++func TestNeedsMediumPower(t *testing.T) {
++	assert.False(t, NeedsMediumPower(false, "uart"))
++	assert.True(t, NeedsMediumPower(true, "uart"))
++	assert.False(t, NeedsMediumPower(true, "at-esl"))
++}
+diff --git a/internal/cacophony-config-sync/main.go b/internal/cacophony-config-sync/main.go
+index 7156901..9bbf3fc 100644
+--- a/internal/cacophony-config-sync/main.go
++++ b/internal/cacophony-config-sync/main.go
+@@ -147,6 +147,22 @@ func oneOf(values ...string) func(any) error {
+ 	}
+ }
+ 
++// durationString validates a duration the API gives as a string like "30s".
++func durationString(value any) error {
++	s, ok := value.(string)
++	if !ok {
++		return fmt.Errorf("expected a duration string, got %T", value)
++	}
++	d, err := time.ParseDuration(s)
++	if err != nil {
++		return err
++	}
++	if d < 0 {
++		return fmt.Errorf("duration can't be negative")
++	}
++	return nil
++}
++
+ // speciesConfidences validates species with the confidence needed for each, as
+ // the API gives them, a map of species names to whole numbers from 0 to 100.
+ func speciesConfidences(value any) error {
+@@ -192,6 +208,32 @@ func trapToAPI(conf any, settings map[string]any) {
+ 	}
+ }
+ 
++// commsModes are the comms outputs as the API names them.
++var commsModes = []string{config.CommsOutTrapControl, "simple", "json-out", config.CommsOutAtESL}
++
++// commsFromAPI clears the species list the API leaves out, since the API replaces the whole
++// comms section when it is changed.
++func commsFromAPI(settings map[string]any) {
++	if _, ok := settings["target-species"]; !ok {
++		settings["target-species"] = map[string]any{}
++	}
++}
++
++// commsToAPI reports the output as "trap-control" for the old name "uart", the species list as non-nil so it
++// isn't left out as empty, and the power up duration as a string.
++func commsToAPI(conf any, settings map[string]any) {
++	comms := conf.(*config.Comms)
++	if mode := config.NormaliseCommsOut(comms.CommsOut); mode != comms.CommsOut {
++		settings["mode"] = mode
++	}
++	species := comms.TargetSpecies
++	if species == nil {
++		species = map[string]int32{}
++	}
++	settings["target"] = species
++	settings["powerUpDuration"] = comms.PowerUpDuration.String()
++}
++
+ // Sections is a slice of Section
+ type Sections []Section
+ 
+@@ -310,6 +352,55 @@ var ConfigSections = Sections{
+ 		FromAPI: batteryFromAPI,
+ 		ToAPI:   batteryToAPI,
+ 	},
++	{
++		Name:   "comms",
++		Key:    config.CommsKey,
++		Config: &config.Comms{},
++		Mappings: []Mapping{
++			{
++				APIKey:    "enabled",
++				ConfigKey: "Enable",
++				MapKey:    "enable",
++			},
++			{
++				APIKey:    "mode",
++				ConfigKey: "CommsOut",
++				MapKey:    "comms-out",
++				Validate:  oneOf(commsModes...),
++			},
++			{
++				APIKey:    "target",
++				ConfigKey: "TargetSpecies",
++				MapKey:    "target-species",
++				Validate:  speciesConfidences,
++			},
++			{
++				APIKey:    "bluetooth",
++				ConfigKey: "Bluetooth",
++				MapKey:    "bluetooth",
++			},
++			{
++				APIKey:    "powerOutput",
++				ConfigKey: "PowerOutput",
++				MapKey:    "power-output",
++				Validate:  oneOf("on", "off", "comms-only"),
++			},
++			{
++				APIKey:    "powerUpDuration",
++				ConfigKey: "PowerUpDuration",
++				MapKey:    "power-up-duration",
++				Validate:  durationString,
++			},
++			{
++				APIKey:    "updated",
++				ConfigKey: "Updated",
++				MapKey:    "updated",
++				Converter: stringToTimeConverter,
++			},
++		},
++		FromAPI: commsFromAPI,
++		ToAPI:   commsToAPI,
++	},
+ 	{
+ 		Name:   "trap",
+ 		Key:    config.TrapKey,
+@@ -751,12 +842,50 @@ func (s *SyncService) updateConfig(settings map[string]any) error {
+ 		}
+ 	}
+ 
++	if _, ok := settings[config.CommsKey]; ok {
++		s.applyCommsRules()
++	}
++
+ 	if err := s.config.Write(); err != nil {
+ 		return fmt.Errorf("failed to write config: %v", err)
+ 	}
+ 	return nil
+ }
+ 
++// applyCommsRules sets what comms needs of other sections, as managementd does when comms is
++// set there: thermal-motion's run-classifier and postprocess, and for outputs that don't work in
++// low power mode, medium power instead (low power with instant classify). The config is not
++// written.
++func (s *SyncService) applyCommsRules() {
++	comms := config.DefaultComms()
++	if err := s.config.Unmarshal(config.CommsKey, &comms); err != nil {
++		log.Errorf("Failed to read comms to apply its rules: %v", err)
++		return
++	}
++	runClassifier, postProcess := config.ThermalMotionForComms(comms.Enable, comms.CommsOut)
++	log.Infof("Comms enabled %v, output %q: setting thermal-motion run-classifier %v, postprocess %v", comms.Enable, comms.CommsOut, runClassifier, postProcess)
++	err := s.config.SetFromMap(config.ThermalMotionKey, map[string]any{"run-classifier": runClassifier, "postprocess": postProcess}, false)
++	if err != nil {
++		log.Errorf("Failed to set thermal-motion for comms: %v", err)
++	}
++
++	if !config.NeedsMediumPower(comms.Enable, comms.CommsOut) {
++		return
++	}
++	recorder := config.DefaultThermalRecorder()
++	if err := s.config.Unmarshal(config.ThermalRecorderKey, &recorder); err != nil {
++		log.Errorf("Failed to read thermal-recorder to apply comms rules: %v", err)
++		return
++	}
++	if !recorder.UseLowPowerMode || recorder.InstantClassify {
++		return
++	}
++	log.Info("Comms needs medium power: switching thermal-recorder from low power to medium power mode")
++	if err := s.config.SetFromMap(config.ThermalRecorderKey, map[string]any{"instant-classify": true}, false); err != nil {
++		log.Errorf("Failed to set thermal-recorder for comms: %v", err)
++	}
++}
++
+ func (s *SyncService) uploadSettingsToAPI(settings map[string]any) (map[string]any, error) {
+ 	settingsMap := make(map[string]any)
+ 
+diff --git a/internal/cacophony-config-sync/main_test.go b/internal/cacophony-config-sync/main_test.go
+index cc1e69e..98d4e72 100644
+--- a/internal/cacophony-config-sync/main_test.go
++++ b/internal/cacophony-config-sync/main_test.go
+@@ -798,3 +798,132 @@ func TestSameSettings(t *testing.T) {
+ 	assert.False(t, sameSettings(trap, map[string]any{"target-species": map[string]any{"possum": 70.0}}, device))
+ 	assert.False(t, sameSettings(trap, map[string]any{"enabled": false}, device))
+ }
++
++func TestSyncCommsFromPortal(t *testing.T) {
++	// Comms is enabled on the portal, with every field: they all sync, and the rules for
++	// enabling it follow: the classifier runs (and postprocesses for at-esl), and a low
++	// power recorder gets instant classify unless the output works in low power.
++	s, _ := newSyncService(t, `
++[comms]
++enable = false
++updated = `+older+`
++
++[thermal-recorder]
++use-low-power-mode = true
++`, map[string]any{
++		"comms": map[string]any{
++			"enabled":         true,
++			"mode":            "trap-control",
++			"target":          map[string]any{"possum": 80},
++			"bluetooth":       false,
++			"powerOutput":     "comms-only",
++			"powerUpDuration": "45s",
++			"updated":         newer,
++		},
++	})
++	require.NoError(t, s.sync())
++	comms := unmarshalSection[config.Comms](t, s, config.CommsKey)
++	assert.True(t, comms.Enable)
++	assert.Equal(t, "trap-control", comms.CommsOut)
++	assert.Equal(t, map[string]int32{"possum": 80}, comms.TargetSpecies)
++	assert.Equal(t, "comms-only", comms.PowerOutput)
++	assert.Equal(t, 45*time.Second, comms.PowerUpDuration)
++	motion := unmarshalSection[config.ThermalMotion](t, s, config.ThermalMotionKey)
++	assert.True(t, motion.RunClassifier)
++	assert.False(t, motion.PostProcess)
++	recorder := unmarshalSection[config.ThermalRecorder](t, s, config.ThermalRecorderKey)
++	assert.True(t, recorder.UseLowPowerMode)
++	assert.True(t, recorder.InstantClassify, "medium power")
++
++	// at-esl postprocesses, and works in low power.
++	s, _ = newSyncService(t, `
++[comms]
++updated = `+older+`
++
++[thermal-recorder]
++use-low-power-mode = true
++`, map[string]any{
++		"comms": map[string]any{"enabled": true, "mode": "at-esl", "updated": newer},
++	})
++	require.NoError(t, s.sync())
++	motion = unmarshalSection[config.ThermalMotion](t, s, config.ThermalMotionKey)
++	assert.True(t, motion.RunClassifier)
++	assert.True(t, motion.PostProcess)
++	assert.False(t, unmarshalSection[config.ThermalRecorder](t, s, config.ThermalRecorderKey).InstantClassify)
++
++	// Disabled on the portal, with the species list left out, which clears it.
++	s, _ = newSyncService(t, `
++[comms]
++enable = true
++comms-out = "at-esl"
++target-species = {cat = 50}
++updated = `+older+`
++
++[thermal-motion]
++run-classifier = true
++postprocess = true
++`, map[string]any{
++		"comms": map[string]any{"enabled": false, "mode": "at-esl", "updated": newer},
++	})
++	require.NoError(t, s.sync())
++	comms = unmarshalSection[config.Comms](t, s, config.CommsKey)
++	assert.False(t, comms.Enable)
++	assert.Empty(t, comms.TargetSpecies)
++	motion = unmarshalSection[config.ThermalMotion](t, s, config.ThermalMotionKey)
++	assert.False(t, motion.RunClassifier)
++	assert.False(t, motion.PostProcess)
++}
++
++func TestSyncCommsToPortal(t *testing.T) {
++	s, api := newSyncService(t, `
++[comms]
++enable = true
++comms-out = "uart"
++target-species = {possum = 80}
++power-output = "on"
++power-up-duration = "30s"
++updated = `+newer+`
++`, map[string]any{
++		"comms": map[string]any{"enabled": false, "updated": older},
++	})
++	require.NoError(t, s.sync())
++	assert.Equal(t, map[string]any{
++		"enabled": true,
++		// Sidekick's uart is trap-control.
++		"mode":            "trap-control",
++		"target":          map[string]any{"possum": float64(80)},
++		"powerOutput":     "on",
++		"powerUpDuration": "30s",
++		"bluetooth":       false,
++		"updated":         "2025-06-01T00:00:00.123Z",
++	}, api.uploaded["comms"])
++}
++
++func TestSyncIgnoresInvalidAPICommsSettings(t *testing.T) {
++	deviceConfig := `
++[comms]
++enable = true
++comms-out = "simple"
++target-species = {possum = 80}
++updated = ` + older + `
++`
++	for name, invalid := range map[string]map[string]any{
++		"mode":              {"mode": "carrier-pigeon"},
++		"power output":      {"powerOutput": "sometimes"},
++		"duration":          {"powerUpDuration": "soon"},
++		"negative duration": {"powerUpDuration": "-1s"},
++		"confidence":        {"target": map[string]any{"possum": 101}},
++	} {
++		t.Run(name, func(t *testing.T) {
++			invalid["enabled"] = false
++			invalid["updated"] = newer
++			s, _ := newSyncService(t, deviceConfig, map[string]any{"comms": invalid})
++			require.NoError(t, s.sync())
++
++			comms := unmarshalSection[config.Comms](t, s, config.CommsKey)
++			assert.True(t, comms.Enable)
++			assert.Equal(t, "simple", comms.CommsOut)
++			assert.Equal(t, map[string]int32{"possum": 80}, comms.TargetSpecies)
++		})
++	}
++}
+diff --git a/trap_test.go b/trap_test.go
+index 103bba2..1bfaa92 100644
+--- a/trap_test.go
++++ b/trap_test.go
+@@ -1,6 +1,7 @@
+ package config
+ 
+ import (
++	"strings"
+ 	"testing"
+ 	"time"
+ 
+@@ -90,3 +91,80 @@ func TestTrapSettingsNotInComms(t *testing.T) {
+ 		assert.Error(t, conf.SetFromMap(CommsKey, map[string]any{key: "1m"}, false), key)
+ 	}
+ }
++
++const legacyCommsConfig = `
++[comms]
++enable = true
++comms-out = "%s"
++trap-enabled-by-default = false
++trap-duration = "5m"
++
++[comms.trap-species]
++possum = 80
++
++[comms.protect-species]
++kiwi = 90
++`
++
++func migrate(t *testing.T, commsOut string) (Comms, Trap) {
++	newFsWithConfig(t, strings.Replace(legacyCommsConfig, "%s", commsOut, 1))
++	conf, err := New(DefaultConfigDir)
++	require.NoError(t, err)
++	migrated, err := conf.MigrateLegacyComms()
++	require.NoError(t, err)
++	assert.True(t, migrated)
++
++	// Written, so that a later read has them.
++	conf, err = New(DefaultConfigDir)
++	require.NoError(t, err)
++	comms, trap := DefaultComms(), DefaultTrap()
++	require.NoError(t, conf.Unmarshal(CommsKey, &comms))
++	require.NoError(t, conf.Unmarshal(TrapKey, &trap))
++	migrated, err = conf.MigrateLegacyComms()
++	require.NoError(t, err)
++	assert.False(t, migrated, "nothing left to migrate")
++	return comms, trap
++}
++
++func TestMigrateLegacyCommsForATrap(t *testing.T) {
++	comms, trap := migrate(t, "simple")
++	assert.Nil(t, comms.TargetSpecies)
++	assert.True(t, comms.Enable)
++	assert.Equal(t, map[string]int32{"possum": 80}, trap.TargetSpecies)
++	assert.Equal(t, map[string]int32{"kiwi": 90}, trap.ProtectSpecies)
++	assert.Equal(t, TrapSafe, trap.DefaultState)
++	assert.Equal(t, 5*time.Minute, trap.TrapDuration)
++}
++
++func TestMigrateLegacyCommsRenamesUART(t *testing.T) {
++	comms, _ := migrate(t, "uart")
++	assert.Equal(t, CommsOutTrapControl, comms.CommsOut)
++}
++
++func TestMigrateLegacyCommsForATESL(t *testing.T) {
++	comms, trap := migrate(t, CommsOutAtESL)
++	assert.Equal(t, map[string]int32{"possum": 80}, comms.TargetSpecies)
++	assert.Nil(t, trap.TargetSpecies)
++	assert.Equal(t, map[string]int32{"kiwi": 90}, trap.ProtectSpecies)
++}
++
++func TestMigrateLegacyCommsLeavesTrapSettingsBe(t *testing.T) {
++	newFsWithConfig(t, "[comms]\ncomms-out = \"simple\"\n[comms.trap-species]\npossum = 80\n[trap]\ndefault-state = \"armed\"\n[trap.target-species]\ncat = 50\n")
++	conf, err := New(DefaultConfigDir)
++	require.NoError(t, err)
++	_, err = conf.MigrateLegacyComms()
++	require.NoError(t, err)
++	trap := DefaultTrap()
++	require.NoError(t, conf.Unmarshal(TrapKey, &trap))
++	assert.Equal(t, map[string]int32{"cat": 50}, trap.TargetSpecies)
++}
++
++func TestCommsTargetSpecies(t *testing.T) {
++	defer newFs(t, "")()
++	conf, err := New(DefaultConfigDir)
++	require.NoError(t, err)
++	require.NoError(t, conf.SetFromMap(CommsKey, map[string]any{"target-species": map[string]any{"cat": 70}}, false))
++	comms := DefaultComms()
++	require.NoError(t, conf.Unmarshal(CommsKey, &comms))
++	assert.Equal(t, map[string]int32{"cat": 70}, comms.TargetSpecies)
++}

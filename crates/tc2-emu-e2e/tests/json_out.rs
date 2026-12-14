@@ -10,8 +10,8 @@ mod common;
 use common::{TIMEOUT, classify, set_up_comms, wait_for_classifier_labels, wait_for_comms_log};
 use std::collections::BTreeMap;
 use tc2_emu_e2e::{
-    Capture, CommsOut, CommsSettings, Confidence, DeviceTrapSettings, JsonOutClassification, JsonOutMessage,
-    LogSeq, PortalTrapSettings, Species, UartDevice, wait_for,
+    Capture, CommsOut, CommsSettings, Confidence, DeviceTrapSettings, JsonOutClassification,
+    JsonOutMessage, LogSeq, PortalTrapSettings, Species, UartDevice, wait_for,
 };
 
 /// Waits for a json-out line after `since` and reads it, returning where it is in the log.
@@ -25,7 +25,10 @@ fn wait_for_message(what: &str, since: LogSeq) -> anyhow::Result<(LogSeq, JsonOu
 fn classification(species: Species, confidence: Confidence) -> JsonOutMessage {
     JsonOutMessage {
         kind: "classification".into(),
-        data: JsonOutClassification { species: BTreeMap::from([(species, confidence)]), confidence },
+        data: JsonOutClassification {
+            species: BTreeMap::from([(species, confidence)]),
+            confidence,
+        },
     }
 }
 

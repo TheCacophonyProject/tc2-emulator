@@ -66,7 +66,9 @@ fn a_scene_seen_with_the_pi_off_is_streamed_to_it_and_classified() -> anyhow::Re
             let log = Guest::journal_since("tc2-agent", since)?;
             let reset = log.rfind("Requesting reset of rp2040 at");
             let started = log.rfind("Got thermal startup info");
-            Ok(Some(()).filter(|_| matches!((reset, started), (Some(reset), Some(started)) if started > reset)))
+            Ok(Some(()).filter(
+                |_| matches!((reset, started), (Some(reset), Some(started)) if started > reset),
+            ))
         })?;
         lap("RP2040 restarted with the config");
 
@@ -104,10 +106,14 @@ fn a_scene_seen_with_the_pi_off_is_streamed_to_it_and_classified() -> anyhow::Re
         })?;
         lap(&format!("Pi is up after {:.0}s", boot.elapsed().as_secs_f32()));
 
-        wait_while_pi_is_on("the recording to be streamed to the Pi", Duration::from_secs(300), || {
-            let log = Guest::journal_since("tc2-agent", since)?;
-            Ok(Some(log).filter(|log| log.contains("Client finished streamed recording")))
-        })
+        wait_while_pi_is_on(
+            "the recording to be streamed to the Pi",
+            Duration::from_secs(300),
+            || {
+                let log = Guest::journal_since("tc2-agent", since)?;
+                Ok(Some(log).filter(|log| log.contains("Client finished streamed recording")))
+            },
+        )
         .inspect_err(|_| dump(since))?;
         lap("streamed recording handed over");
 
@@ -120,7 +126,9 @@ fn a_scene_seen_with_the_pi_off_is_streamed_to_it_and_classified() -> anyhow::Re
             let log = Guest::journal_since("thermal-recorder-py", since)?;
             Ok(log
                 .lines()
-                .filter_map(|line| line.split_once(" is predicted as ").map(|(_, rest)| rest.trim().to_string()))
+                .filter_map(|line| {
+                    line.split_once(" is predicted as ").map(|(_, rest)| rest.trim().to_string())
+                })
                 .collect())
         };
         wait_while_pi_is_on("the track to be classified", Duration::from_secs(300), || {
@@ -135,7 +143,9 @@ fn a_scene_seen_with_the_pi_off_is_streamed_to_it_and_classified() -> anyhow::Re
         let mut seen = predictions()?;
         if std::env::var("TC2_E2E_ALL_PREDICTIONS").is_ok_and(|value| value == "1") {
             let mut last_new = std::time::Instant::now();
-            while last_new.elapsed() < Duration::from_secs(60) && !Hardware::pi_is_off().unwrap_or(true) {
+            while last_new.elapsed() < Duration::from_secs(60)
+                && !Hardware::pi_is_off().unwrap_or(true)
+            {
                 std::thread::sleep(Duration::from_secs(5));
                 if let Ok(now) = predictions() {
                     if now.len() != seen.len() {
@@ -153,11 +163,15 @@ fn a_scene_seen_with_the_pi_off_is_streamed_to_it_and_classified() -> anyhow::Re
 
         // Whatever else is uploaded (thermal-recorder takes snapshots), the recording of the
         // cat is the one that's more than a couple of seconds.
-        let recording = wait_while_pi_is_on("the recording to reach the API", Duration::from_secs(300), || {
-            let recordings = device.user.thermal_recordings(device.project_id, device.device_id)?;
-            Ok(recordings.into_iter().find(|r| r["duration"].as_f64().unwrap_or_default() > 4.0))
-        })
-        .inspect_err(|_| dump(since))?;
+        let recording =
+            wait_while_pi_is_on("the recording to reach the API", Duration::from_secs(300), || {
+                let recordings =
+                    device.user.thermal_recordings(device.project_id, device.device_id)?;
+                Ok(recordings
+                    .into_iter()
+                    .find(|r| r["duration"].as_f64().unwrap_or_default() > 4.0))
+            })
+            .inspect_err(|_| dump(since))?;
         lap("recording on the API");
         println!("Recording on the API: {recording:#}");
         Ok(())
@@ -168,8 +182,14 @@ fn a_scene_seen_with_the_pi_off_is_streamed_to_it_and_classified() -> anyhow::Re
         "thermal-recorder",
         json!({ "use-low-power-mode": false, "instant-classify": false }),
     );
-    let _ = device.managementd.set_comms(CommsSettings { enable: false, comms_out: Some(CommsOut::Uart) });
-    let _ = Guest::run(&format!("sudo rm -f {DROP_IN}; sudo systemctl daemon-reload; sudo systemctl restart tc2-hat-attiny"));
+    let _ = device.managementd.set_comms(CommsSettings {
+        enable: false,
+        comms_out: Some(CommsOut::Uart),
+        trap_species: None,
+    });
+    let _ = Guest::run(&format!(
+        "sudo rm -f {DROP_IN}; sudo systemctl daemon-reload; sudo systemctl restart tc2-hat-attiny"
+    ));
     result
 }
 
@@ -178,7 +198,11 @@ fn dump(since: DateTime<Utc>) {
     for unit in ["tc2-agent", "thermal-recorder-py"] {
         if let Ok(log) = Guest::journal_since(unit, since) {
             let tail: Vec<&str> = log.lines().rev().take(40).collect();
-            println!("--- {unit} (last {} lines)\n{}", tail.len(), tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
+            println!(
+                "--- {unit} (last {} lines)\n{}",
+                tail.len(),
+                tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+            );
         }
     }
 }

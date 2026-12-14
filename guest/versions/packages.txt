@@ -8,6 +8,6 @@ management-interface 1.52.0
 modemd 1.18.1
 rpi-net-manager 0.8.0
 salt-updater 0.10.1
-tc2-agent 0.13.0
+tc2-agent 0.14.0
 tc2-hat-controller 0.36.1
 thermal-uploader 2.12.0

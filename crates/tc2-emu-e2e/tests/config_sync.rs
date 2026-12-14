@@ -4,7 +4,7 @@
 //!
 //! Needs a freshly started emulator and the Cacophony API; run with `make e2e`.
 //!
-//! The emulator runs cacophony-config-sync with fixes from guest/patches/go-config,
+//! The emulator runs cacophony-config-sync with guest/patches/go-config (comms syncing),
 //! and managementd built against them. Without them: after Sidekick reregisters
 //! the device it syncs as the old device until it restarts, so these tests time
 //! out; battery settings from the portal have no effect, and "Auto-detect" never
@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use std::thread::sleep;
 use std::time::Duration;
 use tc2_emu_e2e::{
-    CommsOut, Confidence, LegacySidekickComms, LoggedInEntity, Species, SpeciesConfidences, TestDevice, now_iso,
-    wait_for,
+    CommsOut, Confidence, LegacySidekickComms, LoggedInEntity, Species, SpeciesConfidences,
+    TestDevice, now_iso, wait_for,
 };
 
 /// A sync takes under 2s on the emulated device, and a change can take two. The
@@ -593,5 +593,163 @@ fn legacy_sidekick_trap_settings() -> anyhow::Result<()> {
     wait_for_device("Sidekick's trap settings to reach the API", &want, || {
         Ok(api_trap(&device.settings()?))
     })?;
+    Ok(())
+}
+
+/// The device's comms as `/api/config` returns it, and what it makes of thermal-motion.
+fn device_comms(device: &TestDevice) -> anyhow::Result<Value> {
+    let config = device.managementd.config()?;
+    Ok(json!({
+        "enabled": config["comms"]["Enable"],
+        "mode": config["comms"]["CommsOut"],
+        "target": config["comms"]["TargetSpecies"],
+        "powerOutput": config["comms"]["PowerOutput"],
+        "runClassifier": config["thermalMotion"]["RunClassifier"],
+        "postprocess": config["thermalMotion"]["PostProcess"],
+    }))
+}
+
+/// What the portal and device hold for the comms section's own keys.
+fn comms_key(comms: &Value) -> Value {
+    json!({
+        "enabled": comms["enabled"],
+        "mode": comms["mode"],
+        "target": if comms["target"].is_null() { json!({}) } else { comms["target"].clone() },
+        "powerOutput": comms["powerOutput"],
+    })
+}
+
+#[test]
+#[ignore = "needs a running emulator and API; run with `make e2e`"]
+fn device_comms_sync_to_portal() -> anyhow::Result<()> {
+    let device = set_up()?;
+
+    // Set the way Sidekick sets config sections, with comms off: the emulator has no node
+    // here for tc2-hat-comms to talk to, and this is only about the settings.
+    device.managementd.set_config(
+        "comms",
+        json!({
+            "enable": false,
+            "comms-out": "at-esl",
+            "target-species": { "possum": 80, "cat": 60 },
+            "power-output": "comms-only",
+            "power-up-duration": "45s",
+        }),
+    )?;
+    let want = json!({
+        "enabled": false,
+        "mode": "at-esl",
+        "target": { "possum": 80, "cat": 60 },
+        "powerOutput": "comms-only",
+    });
+    wait_for_device("the device's comms settings to reach the API", &want, || {
+        Ok(comms_key(&device.settings()?["comms"]))
+    })?;
+    // Informational ones too.
+    let comms = device.settings()?["comms"].clone();
+    assert_eq!(comms["powerUpDuration"], "45s", "{comms}");
+    assert_eq!(comms["bluetooth"], false, "{comms}");
+
+    // The trap output is the API's "uart", whichever of its names the device has.
+    device
+        .managementd
+        .set_config("comms", json!({ "comms-out": "trap-control", "target-species": {} }))?;
+    wait_for_device("the trap output to reach the API", &json!("uart"), || {
+        Ok(device.settings()?["comms"]["mode"].clone())
+    })?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a running emulator and API; run with `make e2e`"]
+fn portal_comms_sync_to_device() -> anyhow::Result<()> {
+    let device = set_up()?;
+    device
+        .managementd
+        .set_config("comms", json!({ "enable": false, "comms-out": "trap-control" }))?;
+    next_second();
+
+    // The portal turns on at-esl, as Sidekick would: the classifier runs and tracks are
+    // postprocessed, as when it's set on the device.
+    device.user.update_device_settings(
+        device.device_id,
+        json!({ "comms": {
+            "enabled": true,
+            "mode": "at-esl",
+            "target": { "cat": 60 },
+            "bluetooth": false,
+            "powerOutput": "on",
+            "powerUpDuration": "30s",
+            "updated": now_iso(),
+        } }),
+    )?;
+    device.managementd.trigger_config_sync()?;
+    let want = json!({
+        "enabled": true,
+        "mode": "at-esl",
+        "target": { "cat": 60 },
+        "powerOutput": "on",
+        "runClassifier": true,
+        "postprocess": true,
+    });
+    let got = wait_for_device("the portal's comms settings to reach the device", &want, || {
+        device_comms(&device)
+    })?;
+    println!("Device now has {got}");
+    assert_eq!(device.managementd.config()?["comms"]["PowerUpDuration"], json!(30_000_000_000u64));
+
+    // Off again, the species left out: both services stop and the list clears.
+    next_second();
+    device.user.update_device_settings(
+        device.device_id,
+        json!({ "comms": { "enabled": false, "mode": "at-esl", "updated": now_iso() } }),
+    )?;
+    device.managementd.trigger_config_sync()?;
+    let want = json!({
+        "enabled": false,
+        "mode": "at-esl",
+        "target": null,
+        "powerOutput": "on",
+        "runClassifier": false,
+        "postprocess": false,
+    });
+    wait_for_device("the portal to turn comms off on the device", &want, || {
+        let mut got = device_comms(&device)?;
+        if got["target"].as_object().is_some_and(|o| o.is_empty()) {
+            got["target"] = Value::Null;
+        }
+        Ok(got)
+    })?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a running emulator and API; run with `make e2e`"]
+fn invalid_portal_comms_settings_are_ignored() -> anyhow::Result<()> {
+    let device = set_up()?;
+    device.managementd.set_config("thermal-recorder", json!({ "use-low-power-mode": false }))?;
+    device.managementd.set_config(
+        "comms",
+        json!({ "enable": false, "comms-out": "simple", "target-species": { "possum": 80 }, "power-output": "off" }),
+    )?;
+    let before = device_comms(&device)?;
+    next_second();
+
+    // A confidence over 100, which the API takes as any whole number (it has no `mode` it
+    // doesn't know, which it refuses); the power mode change alongside is valid, so applied.
+    let updated = now_iso();
+    device.user.update_device_settings(
+        device.device_id,
+        json!({
+            "thermalRecording": { "useLowPowerMode": true, "updated": updated },
+            "comms": { "enabled": true, "mode": "at-esl", "target": { "cat": 101 }, "updated": updated },
+        }),
+    )?;
+    device.managementd.trigger_config_sync()?;
+    wait_for_device("the valid setting to reach the device", &true, || {
+        Ok(device.managementd.config()?["thermalRecorder"]["UseLowPowerMode"].as_bool()
+            == Some(true))
+    })?;
+    assert_eq!(device_comms(&device)?, before);
     Ok(())
 }

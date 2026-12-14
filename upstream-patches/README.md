@@ -39,13 +39,27 @@ To upstream:
   main's PR #56 (c63a3af: the trap/protect duration fallback and the simple output's spin fix), so 0004 has those as
   well, and main doesn't have `update-signal`'s 14-field Tracking signal yet: the next release needs both.
 
-  **To change (decided 2026-12-09):** at-esl shouldn't use `[trap]`. Reporting classifications to the
-  Celium network isn't a trap feature, so it needs its own species list, and shouldn't depend on
-  `[trap].enabled`. For now this patch (and 0004) has at-esl read `[trap] target-species` and stop sending
-  while `[trap].enabled` is off, as the closest thing to v0.36.1's shared `[comms] trap-species`. Doing it
-  properly needs its own setting in go-config (e.g. under `[comms]`), on the portal, and in tc2-hat-comms'
-  at-esl, which would also drop the `[trap].enabled` check. at-esl's empty-list meaning (any label but
-  `false-positive`, at 50% or more) and its `any` key would belong to that list.
+  **at-esl** isn't a trap, so it has its own species list, `[comms] target-species`, and doesn't
+  depend on `[trap].enabled`: see `tc2-hat-controller/0005`, `go-config/0001` and
+  `management-interface/0001` (decided 2026-12-09, written 2026-12-15).
+- `go-config/0001-comms-target-species-and-legacy-migration.patch`: `Comms.TargetSpecies`
+  (`target-species`), which at-esl reads, and `Config.MigrateLegacyComms`, which moves the
+  trap settings an older config file has in `[comms]` to `[trap]` (`trap-species` to
+  `[comms] target-species` when `comms-out` is `at-esl`). Against v1.37.0. Also config sync of
+  `[comms]` (API `comms`: `enabled`, `mode` as the output, with `uart` for trap-control, `target`,
+  `bluetooth`, `powerOutput`, `powerUpDuration`, all both ways), and the rules for what comms needs
+  of other sections (`ThermalMotionForComms`, `NeedsMediumPower`) that sync applies to
+  thermal-motion and thermal-recorder when comms changes, and managementd shares.
+- `cacophony-web/0001-comms-settings-type.patch`: the `comms` device settings type (the API
+  keeps settings as they are given, so this is only types). Browse doesn't show them yet.
+- `management-interface/0001-at-esl-species-list-in-comms.patch`: Sidekick still sets
+  and reads `trap-species` in `[comms]`. While the output is at-esl (the one in the request, or
+  else the current one) managementd keeps it as `[comms] target-species` instead of moving it to
+  `[trap]`, and reports that as `TrapSpecies`. Needs go-config/0001. Against v1.52.0.
+- `tc2-hat-controller/0005-at-esl-own-species-list.patch`: at-esl sends the species in
+  `[comms] target-species` (any non-false-positive at 50% if empty), whatever `[trap]` says, and
+  tc2-hat-comms runs `MigrateLegacyComms` at start. Needs go-config/0001 and
+  `tc2-hat-controller/0001` (the emulator's guest patch 0006 applies on top of 0004). 
 - `saltops/0001-managementd-socket-activation.patch`: for management-interface's socket activation (in v1.52.0;
   managementd started by `managementd.socket`, exiting when idle). Enables `managementd.socket`
   instead of keeping `managementd` running, and the delayed restart after an update stops
@@ -73,20 +87,6 @@ To upstream:
   cd3f251 (event-reporter), f9a1a39
   (management-interface) and fdaed59 (tc2-hat-controller), 2026-11-23. tc2-agent's cargo-deb
   already uses xz.
-- `tc2-agent/0001-skip-unit-until-registered.patch` (go-config's `cacophony-config-sync.service` has the same in v1.37.0):
-  add `ConditionPathExists=/etc/salt/minion_id` to `tc2-agent.service` and
-  `cacophony-config-sync.service`, as managementd, tc2-hat-attiny and salt-minion have. Without it
-  both start on an unregistered device, exit with "device is not registered" and wait to restart
-  (5s and 30s) until device-register restarts them; with it, systemd skips them at boot and
-  device-register's "start services skipped at boot" starts them once registered. Against main at
-  aa914df (tc2-agent) and 2026-11-24. The emulator does the same with a drop-in
-  in `scripts/guest-setup.sh`, since its image uses the packages' units.
-- `tc2-agent/0003-always-restart-rp2040-logs-after-programming.patch` (also `guest/patches/tc2-agent/0005`, which
-  the real-device image and the emulator build apply): the agent stops `tc2-rp2040-logs.service` while it programs or
-  erases the RP2040 and started it again only if it had found it running. On the first boot the agent is
-  restarted mid-programming, so the next run finds it stopped and never starts it, and rp2040 logs stay
-  off until the next boot. It now always starts it afterwards. Reproduced on a device by stopping the
-  service, creating `/etc/cacophony/program_rp2040` and restarting tc2-agent. Against v0.12.5, 2026-11-25.
 - `tc2-hat-controller/0003-i2c-service-requests-its-name-after-exporting.patch` (also `guest/patches/tc2-hat-controller/0003`, built
   into the real-device image and the emulator): tc2-hat-i2c requested `org.cacophony.i2c` first and exported its methods
   at the end of `startService()`, after opening the bus and pins. With `Type=dbus` (see 0002) systemd counts it
@@ -124,18 +124,9 @@ To upstream:
   firmware update, which a start timeout would kill, and tc2-agent isn't ordered after it (it starts
   early, before multi-user.target, which attiny waits for; ordering them would delay the agent at
   every boot).
-- `tc2-agent/0002-order-after-the-i2c-service.patch` (on top of 0001): `tc2-agent.service` gets
-  `After=` and `Wants=tc2-hat-i2c.service`. The agent talks to the ATtiny through `org.cacophony.i2c`
-  directly ("Set ready" etc., `dbus_attiny_i2c.rs`), not through tc2-hat-attiny, and exits after 10
-  failed attempts 2s apart ("Failed reading ready state from attiny") if the I2C service isn't up.
-  Cost: on a registered boot the agent starts after tc2-hat-i2c rather than a moment before it
-  (30.4s against 31.2s on the emulator, where the agent then retried for under a second); it
-  can't do anything useful sooner. tc2-agent is `DefaultDependencies=no` for an early start, and
-  tc2-hat-i2c is not, so on real hardware this should be measured before releasing.
-- `tc2-firmware/0001-test-recording-status-motion-config.patch` (also `guest/patches/tc2-firmware/0002`,
-  which the emulator build applies): a user-requested test recording's CPTV motion config is
-  `status: test`, rather than `test: true`, the same form as the startup and shutdown status
-  recordings' `status: startup|shutdown`. The API only reads a `status:` motion config (or JSON
-  with a `status` key) into the recording's `status`, so test recordings from the RP2040 weren't
-  marked as tests. Against main at 05ad003 (2026-12-14); also applies to v0.8.5. The API side, which also accepts `test: true` from firmware already released, is in
-  cacophony-web v1.54.2.
+- `tc2-hat-controller/0004-at-esl-lockout-minute-length-from-env.patch` (also `guest/patches/tc2-hat-controller/0005`): setting
+  `TC2_AT_ESL_MINUTE_SECONDS` makes at-esl's lockout "minutes" that many seconds long, for both the prediction
+  lockout (node register 0x05) and the battery lockout (0x12/0x13); the registers stay in minutes and nothing changes
+  when it's unset. The lockout is at least a minute otherwise, and is timed with Go's monotonic clock, so a test
+  can't shorten it by moving the clock. With it the emulator's e2e tests wait seconds rather than minutes. Unit tests
+  for the parsing and the elapsed time. Against v0.36.1 and main at fdaed59.

@@ -90,7 +90,7 @@ The camera restarts `tc2-hat-comms` whenever a comms-relevant value in
 
 ## Where it runs
 
-Like `tc2-emu-hw` and `tc2-emu-rp2040`: in the container next to QEMU, outside
+Like `tc2-emu-hw` and `tc2-firmware-emu`: in the container next to QEMU, outside
 the guest, connected to a QEMU chardev socket. Its control API is published to
 the host for tests.
 
@@ -98,7 +98,7 @@ the host for tests.
  host / tests ──HTTP──► :9001 control API
                               │
  ┌─────────── container ──────┼──────────────────────────────┐
- │  tc2-emu-hw  tc2-emu-rp2040   tc2-emu-trap ◄── $STATE/trap.sock
+ │  tc2-emu-hw  tc2-firmware-emu tc2-emu-trap ◄── $STATE/trap.sock
  │                                     ▲  (raw bytes)        │
  │  qemu ── -chardev socket,id=trap ───┘                     │
  │   └── guest: tc2-hat-comms ─► /dev/serial0 ─► 16550 UART  │

@@ -19,8 +19,8 @@ use serde_json::json;
 use std::thread::sleep;
 use std::time::Duration;
 use tc2_emu_e2e::{
-    CommsOut, CommsSettings, Confidence, DeviceTrapSettings, Guest, LoggedInEntity, PortalTrapSettings, Species,
-    TestDevice, Uart, UartDevice, wait_for,
+    CommsOut, CommsSettings, Confidence, DeviceTrapSettings, Guest, LoggedInEntity,
+    PortalTrapSettings, Species, TestDevice, Uart, UartDevice, wait_for,
 };
 
 /// Config sync takes under 20s (see config_sync.rs); tc2-hat-comms then restarts 5s
@@ -42,7 +42,11 @@ pub const SLACK: Duration = Duration::from_secs(3);
 /// Sends a classification for a track, as the classifier does while recording (a
 /// Tracking signal).
 pub fn classify(species: Species, confidence: Confidence) -> anyhow::Result<()> {
-    Guest::run(&format!("/opt/tc2-emu/guest/tc2-emu-track {} {}", species.label(), confidence.as_percent()))?;
+    Guest::run(&format!(
+        "/opt/tc2-emu/guest/tc2-emu-track {} {}",
+        species.label(),
+        confidence.as_percent()
+    ))?;
     Ok(())
 }
 
@@ -92,7 +96,9 @@ pub fn wait_for_event(kind: &str, since: DateTime<Utc>) -> anyhow::Result<()> {
 
 /// Waits for tc2-hat-comms (started since `since`) to log `message`.
 pub fn wait_for_comms_log(what: &str, since: DateTime<Utc>, message: &str) -> anyhow::Result<()> {
-    wait_for(what, TIMEOUT, || Ok(Guest::journal_since("tc2-hat-comms", since)?.contains(message).then_some(())))
+    wait_for(what, TIMEOUT, || {
+        Ok(Guest::journal_since("tc2-hat-comms", since)?.contains(message).then_some(()))
+    })
 }
 
 /// Turning comms on starts the classifier. Until it serves its labels, tc2-hat-comms
@@ -130,6 +136,17 @@ pub fn set_up_comms<T>(
     output: CommsOut,
     prepare: impl FnOnce() -> anyhow::Result<T>,
 ) -> anyhow::Result<Comms<T>> {
+    set_up_comms_with(portal, device_trap, plugged, CommsSettings::on(output), prepare)
+}
+
+/// As [`set_up_comms`], turning comms on with `comms`, which can have species for at-esl.
+pub fn set_up_comms_with<T>(
+    portal: &PortalTrapSettings,
+    device_trap: &DeviceTrapSettings,
+    plugged: UartDevice,
+    comms: CommsSettings,
+    prepare: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<Comms<T>> {
     let device = TestDevice::set_up()?;
     println!("Device {} in project {}", device.device_id, device.project);
     let start = Guest::now()?;
@@ -151,6 +168,6 @@ pub fn set_up_comms<T>(
 
     let prepared = prepare()?;
     let comms_started = Guest::now()?;
-    device.managementd.set_comms(CommsSettings::on(output))?;
+    device.managementd.set_comms(comms)?;
     Ok(Comms { device, start, comms_started, prepared })
 }

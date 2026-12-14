@@ -161,7 +161,9 @@ impl EslNode {
 
     /// Sets registers, as the hub would over the network.
     pub fn set_registers(registers: &BTreeMap<EslRegister, u8>) -> anyhow::Result<()> {
-        send_json::<Value>(Client::new().patch(format!("{}/esl/registers", uart_url())).json(registers))?;
+        send_json::<Value>(
+            Client::new().patch(format!("{}/esl/registers", uart_url())).json(registers),
+        )?;
         Ok(())
     }
 

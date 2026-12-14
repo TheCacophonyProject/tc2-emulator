@@ -1,8 +1,7 @@
 //! Initial setup of a new device by its user: the device registers itself into
 //! the `new` project, the user moves and renames it into their own project through
 //! Sidekick, then takes a test recording as Sidekick does and finds it on the
-//! server. The device is in high power mode, so with the real tc2-agent and
-//! tc2-firmware (the default, not `TC2_AGENT=stand-in`) thermal-recorder makes the
+//! server. The device is in high power mode, so thermal-recorder makes the
 //! recording from the frames the RP2040 streams, which this checks.
 //!
 //! Needs a freshly started emulator and the Cacophony API; run with `make e2e`.
@@ -71,7 +70,6 @@ fn new_device_setup() -> anyhow::Result<()> {
     lap("set always on");
     std::thread::sleep(Duration::from_millis(1500));
     lap("slept");
-    let real_agent = Guest::runs_real_agent()?;
     let since = Guest::now()?;
     lap("guest checked");
     let requested_at = Utc::now();
@@ -93,19 +91,17 @@ fn new_device_setup() -> anyhow::Result<()> {
         "recording from {recorded_at} predates the request at {requested_at}"
     );
 
-    if real_agent {
-        // thermal-recorder made it, from streamed frames, rather than the RP2040.
-        let recorder = Guest::journal_since("thermal-recorder-py", since)?;
-        assert!(
-            recorder.contains("Taking new snapshot recorder"),
-            "thermal-recorder didn't take the recording:\n{recorder}"
-        );
-        let agent = Guest::journal_since("tc2-agent", since)?;
-        assert!(
-            !agent.contains("Request short test thermal recording"),
-            "tc2-agent asked the RP2040 for the recording:\n{agent}"
-        );
-    }
+    // thermal-recorder made it, from streamed frames, rather than the RP2040.
+    let recorder = Guest::journal_since("thermal-recorder-py", since)?;
+    assert!(
+        recorder.contains("Taking new snapshot recorder"),
+        "thermal-recorder didn't take the recording:\n{recorder}"
+    );
+    let agent = Guest::journal_since("tc2-agent", since)?;
+    assert!(
+        !agent.contains("Request short test thermal recording"),
+        "tc2-agent asked the RP2040 for the recording:\n{agent}"
+    );
     lap("checks done");
     Ok(())
 }

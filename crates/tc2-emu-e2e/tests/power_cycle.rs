@@ -98,9 +98,8 @@ fn device_outside_its_window_powers_off_and_wakes_at_the_next_one() -> anyhow::R
     }
 
     // It booted: the guest answers, with the jumped clock, and managementd is up.
-    let guest_time = wait_for("the guest to boot", Duration::from_secs(300), || {
-        Ok(Guest::now().ok())
-    })?;
+    let guest_time =
+        wait_for("the guest to boot", Duration::from_secs(300), || Ok(Guest::now().ok()))?;
     assert!(
         (guest_time - Hardware::rtc_now()?).abs() < TimeDelta::minutes(2),
         "the guest's clock {guest_time} isn't the RTC's after the wake"

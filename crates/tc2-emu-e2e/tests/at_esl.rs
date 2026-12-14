@@ -5,9 +5,10 @@
 //! good as at-esl's own expectations (see tc2-emu-uart's src/esl/model.rs).
 //!
 //! at-esl acts on the classifier's post-processing of finished recordings (TrackingReprocessed
-//! signals), not on classifications made while recording. Its species are `[trap]
-//! target-species`, for now: it's meant to get its own list, independent of `[trap]` (see
-//! upstream-patches/README.md), so these tests don't rely on `[trap] enabled`. After sending
+//! signals), not on classifications made while recording. It isn't a trap, so its species
+//! are `[comms] target-species` (what Sidekick writes as `trap-species`, which managementd
+//! keeps in `[comms]` for at-esl), not `[trap]`'s: the portal's trap here targets dogs, which
+//! at-esl must ignore. After sending
 //! one, it waits the minutes in the node's register 0x05 before sending another; battery
 //! readings wait the hours and minutes in 0x12 and 0x13. It keeps when it last sent each in
 //! /var/lib/tc2-hat-controller/at-esl-state.json, which the tests remove so each starts
@@ -20,25 +21,31 @@
 mod common;
 
 use common::{
-    NO_CHANGE, classify, classify_reprocessed, set_up_comms, wait_for_classifier_labels, wait_for_comms_log,
+    NO_CHANGE, classify, classify_reprocessed, set_up_comms_with, wait_for_classifier_labels,
+    wait_for_comms_log,
 };
 use std::collections::BTreeMap;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use tc2_emu_e2e::{
-    CommsOut, CommsSettings, Confidence, DeviceTrapSettings, EslCommand, EslFaultsPatch, EslNode, EslRegister,
-    Guest, Hardware, LogSeq, PortalTrapSettings, Scenes, Species, TestDevice, UartDevice, wait_for,
+    CommsOut, CommsSettings, Confidence, DeviceTrapSettings, EslCommand, EslFaultsPatch, EslNode,
+    EslRegister, Guest, Hardware, LogSeq, PortalTrapSettings, Scenes, Species, TestDevice,
+    UartDevice, wait_for,
 };
 
-/// at-esl's lockout between classifications, as the tests set it in register 0x05. It's
-/// in whole minutes, and at least 1.
-const LOCKOUT: Duration = Duration::from_secs(60);
+/// at-esl's lockout between classifications, as the tests set it in register 0x05: 1, the
+/// least, in minutes. The image makes at-esl's lockout minutes 20 seconds long
+/// (TC2_AT_ESL_MINUTE_SECONDS, see guest-setup.sh), so it's that long here.
+const LOCKOUT: Duration = Duration::from_secs(20);
 
-/// A new device running at-esl with the portal's trap settings `portal`, the ESL node
+/// A new device running at-esl with `species` for it to send (none for any), the ESL node
 /// plugged in with `registers` set and no faults, and at-esl's saved lockouts removed. Waits
 /// for at-esl to start and the classifier to serve its labels. Returns the device and where
 /// the node's log was when comms was turned on.
-fn set_up(portal: &PortalTrapSettings, registers: &[(EslRegister, u8)]) -> anyhow::Result<(TestDevice, LogSeq)> {
+fn set_up(
+    species: &[(Species, Confidence)],
+    registers: &[(EslRegister, u8)],
+) -> anyhow::Result<(TestDevice, LogSeq)> {
     let registers: BTreeMap<_, _> = registers.iter().copied().collect();
     let prepare = || {
         EslNode::set_faults(&EslFaultsPatch::clear())?;
@@ -46,7 +53,24 @@ fn set_up(portal: &PortalTrapSettings, registers: &[(EslRegister, u8)]) -> anyho
         Guest::run("sudo rm -f /var/lib/tc2-hat-controller/at-esl-state.json")?;
         EslNode::mark()
     };
-    let comms = set_up_comms(portal, &DeviceTrapSettings::default(), UartDevice::EslNode, CommsOut::AtEsl, prepare)?;
+    // The trap's own species are different ones, which at-esl must not send.
+    let portal = PortalTrapSettings::armed().target(Species::Dog, Confidence::percent(50));
+    let settings =
+        CommsSettings::on(CommsOut::AtEsl).with_species(species.iter().copied().collect());
+    let comms = set_up_comms_with(
+        &portal,
+        &DeviceTrapSettings::default(),
+        UartDevice::EslNode,
+        settings,
+        prepare,
+    )?;
+    let config = comms.device.managementd.comms_config()?;
+    assert_eq!(config.target_species, species.iter().copied().collect(), "[comms] target-species");
+    assert_eq!(
+        comms.device.managementd.trap_config()?.target_species,
+        portal.target,
+        "[trap] target-species is the portal's, not at-esl's"
+    );
     wait_for_comms_log("at-esl to start", comms.comms_started, "Running AT-ESL output.")?;
     wait_for_classifier_labels()?;
     Ok((comms.device, comms.prepared))
@@ -61,14 +85,26 @@ fn wait_for_command(
     matches: impl Fn(&EslCommand) -> bool,
 ) -> anyhow::Result<LogSeq> {
     wait_for(what, timeout, || {
-        Ok(EslNode::commands(since)?.into_iter().find(|(_, command)| matches(command)).map(|(seq, _)| seq))
+        Ok(EslNode::commands(since)?
+            .into_iter()
+            .find(|(_, command)| matches(command))
+            .map(|(seq, _)| seq))
     })
 }
 
 /// Waits for the node to get `species` classified with `confidence`.
-fn wait_for_classification(since: LogSeq, species: Species, confidence: Confidence) -> anyhow::Result<LogSeq> {
+fn wait_for_classification(
+    since: LogSeq,
+    species: Species,
+    confidence: Confidence,
+) -> anyhow::Result<LogSeq> {
     let expected = EslCommand::Classification { label: species, confidence };
-    wait_for_command(&format!("the node to get {species} {confidence}"), since, common::TIMEOUT, |c| *c == expected)
+    wait_for_command(
+        &format!("the node to get {species} {confidence}"),
+        since,
+        common::TIMEOUT,
+        |c| *c == expected,
+    )
 }
 
 /// Checks the node gets no classifications after `since` for a while.
@@ -86,19 +122,26 @@ fn assert_no_classifications(what: &str, since: LogSeq) -> anyhow::Result<()> {
 #[test]
 #[ignore = "needs a running emulator and API; run with `make e2e`"]
 fn target_species_are_sent_to_the_node_once_per_lockout() -> anyhow::Result<()> {
-    let portal = PortalTrapSettings::armed().target(Species::Possum, Confidence::percent(80));
-    let (device, mark) = set_up(&portal, &[(EslRegister::PREDICTION_LOCKOUT_MINUTES, 1)])?;
+    let (device, mark) = set_up(
+        &[(Species::Possum, Confidence::percent(80))],
+        &[(EslRegister::PREDICTION_LOCKOUT_MINUTES, 1)],
+    )?;
 
     classify_reprocessed(Species::Cat, Confidence::percent(99))?;
     classify_reprocessed(Species::Possum, Confidence::percent(70))?;
     classify(Species::Possum, Confidence::percent(99))?;
-    assert_no_classifications("a cat, a possum below its confidence, or one made while recording", mark)?;
+    assert_no_classifications(
+        "a cat, a possum below its confidence, or one made while recording",
+        mark,
+    )?;
 
     classify_reprocessed(Species::Possum, Confidence::percent(90))?;
     let sent = wait_for_classification(mark, Species::Possum, Confidence::percent(90))?;
     let first = Instant::now();
-    let commands: Vec<_> = EslNode::commands(mark)?.into_iter().map(|(_, command)| command).collect();
-    let possum = commands.iter().position(|c| matches!(c, EslCommand::Classification { .. })).unwrap();
+    let commands: Vec<_> =
+        EslNode::commands(mark)?.into_iter().map(|(_, command)| command).collect();
+    let possum =
+        commands.iter().position(|c| matches!(c, EslCommand::Classification { .. })).unwrap();
     assert_eq!(commands.get(possum.wrapping_sub(1)), Some(&EslCommand::Wake), "{commands:?}");
     wait_for_command("at-esl to read the lockout", sent, common::TIMEOUT, |c| {
         *c == EslCommand::RegisterDump { row: 0x00 }
@@ -119,8 +162,9 @@ fn target_species_are_sent_to_the_node_once_per_lockout() -> anyhow::Result<()> 
 /// false positive.
 #[test]
 #[ignore = "needs a running emulator and API; run with `make e2e`"]
-fn without_target_species_any_confident_classification_but_a_false_positive_is_sent() -> anyhow::Result<()> {
-    let (device, mark) = set_up(&PortalTrapSettings::armed(), &[(EslRegister::PREDICTION_LOCKOUT_MINUTES, 1)])?;
+fn without_target_species_any_confident_classification_but_a_false_positive_is_sent()
+-> anyhow::Result<()> {
+    let (device, mark) = set_up(&[], &[(EslRegister::PREDICTION_LOCKOUT_MINUTES, 1)])?;
 
     classify_reprocessed(Species::FalsePositive, Confidence::percent(99))?;
     classify_reprocessed(Species::Cat, Confidence::percent(40))?;
@@ -155,9 +199,10 @@ impl Drop for RestoreBattery {
 #[ignore = "needs a running emulator and API; run with `make e2e`"]
 fn a_change_in_battery_charge_is_sent_to_the_node() -> anyhow::Result<()> {
     let _restore = RestoreBattery;
-    let registers = [(EslRegister::READING_INTERVAL_HOURS, 0), (EslRegister::READING_INTERVAL_MINUTES, 2)];
+    let registers =
+        [(EslRegister::READING_INTERVAL_HOURS, 0), (EslRegister::READING_INTERVAL_MINUTES, 2)];
     let since = Guest::now()?;
-    let (device, mark) = set_up(&PortalTrapSettings::armed(), &registers)?;
+    let (device, mark) = set_up(&[], &registers)?;
 
     Hardware::set_hv_battery_volts(11.4)?;
     let sent = wait_for_command("a battery reading", mark, Duration::from_secs(150), |c| {
@@ -174,7 +219,11 @@ fn a_change_in_battery_charge_is_sent_to_the_node() -> anyhow::Result<()> {
     wait_for_command("at-esl to read the reading interval", sent, common::TIMEOUT, |c| {
         *c == EslCommand::RegisterDump { row: 0x10 }
     })?;
-    wait_for_comms_log("at-esl to take the interval from the node", since, "Battery lockout time = 2 (mins)")?;
+    wait_for_comms_log(
+        "at-esl to take the interval from the node",
+        since,
+        "Battery lockout time = 2 (mins)",
+    )?;
 
     device.managementd.set_comms(CommsSettings::off())?;
     Ok(())
@@ -186,8 +235,10 @@ fn a_change_in_battery_charge_is_sent_to_the_node() -> anyhow::Result<()> {
 #[ignore = "needs a running emulator and API; run with `make e2e`"]
 fn a_node_error_is_logged_and_later_classifications_are_still_sent() -> anyhow::Result<()> {
     let since = Guest::now()?;
-    let portal = PortalTrapSettings::armed().target(Species::Possum, Confidence::percent(80));
-    let (device, mark) = set_up(&portal, &[(EslRegister::PREDICTION_LOCKOUT_MINUTES, 1)])?;
+    let (device, mark) = set_up(
+        &[(Species::Possum, Confidence::percent(80))],
+        &[(EslRegister::PREDICTION_LOCKOUT_MINUTES, 1)],
+    )?;
 
     EslNode::set_faults(&EslFaultsPatch::error_replies(1))?;
     classify_reprocessed(Species::Possum, Confidence::percent(90))?;
@@ -210,8 +261,10 @@ fn a_node_error_is_logged_and_later_classifications_are_still_sent() -> anyhow::
 #[test]
 #[ignore = "needs a running emulator and API; run with `make e2e`"]
 fn a_recorded_cat_reaches_the_node_after_post_processing() -> anyhow::Result<()> {
-    let portal = PortalTrapSettings::armed().target(Species::Cat, Confidence::percent(50));
-    let (device, mark) = set_up(&portal, &[(EslRegister::PREDICTION_LOCKOUT_MINUTES, 1)])?;
+    let (device, mark) = set_up(
+        &[(Species::Cat, Confidence::percent(50))],
+        &[(EslRegister::PREDICTION_LOCKOUT_MINUTES, 1)],
+    )?;
     device.managementd.set_always_on()?;
     // thermal-recorder restarts for the window change; give it time to run with frames.
     sleep(Duration::from_secs(45));

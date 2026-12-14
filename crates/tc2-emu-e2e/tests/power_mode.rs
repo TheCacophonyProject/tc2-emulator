@@ -20,7 +20,9 @@
 
 use serde_json::{Value, json};
 use std::time::Duration;
-use tc2_emu_e2e::{CommsOut, CommsSettings, LoggedInEntity, Managementd, TestDevice, now_iso, wait_for};
+use tc2_emu_e2e::{
+    CommsOut, CommsSettings, LoggedInEntity, Managementd, TestDevice, now_iso, wait_for,
+};
 
 const SYNC_TIMEOUT: Duration = Duration::from_secs(20);
 

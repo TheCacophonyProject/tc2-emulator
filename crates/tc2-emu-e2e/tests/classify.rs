@@ -66,7 +66,11 @@ fn set_comms(managementd: &Managementd, enable: bool) -> anyhow::Result<()> {
         "thermal-recorder",
         json!({ "use-low-power-mode": false, "instant-classify": false }),
     )?;
-    managementd.set_comms(CommsSettings { enable, comms_out: Some(CommsOut::Uart) })
+    managementd.set_comms(CommsSettings {
+        enable,
+        comms_out: Some(CommsOut::Uart),
+        trap_species: None,
+    })
 }
 
 /// What `pi_classify` logs for a track: `Clip 1 1 cat 93% threshold: 50%`.
