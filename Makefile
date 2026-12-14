@@ -2,7 +2,7 @@ SRC_IMG ?= tc2-2026-02-03.img
 IMAGES  := images
 SSH     := ssh -i $(IMAGES)/id_ed25519 -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR pi@localhost
 
-.PHONY: image real-image stubs stubs-builder build run up down e2e ssh console logs clean
+.PHONY: image real-image stubs stubs-builder build run up down e2e e2e-parallel ssh console logs clean
 
 image: $(IMAGES)/base.qcow2
 
@@ -149,7 +149,7 @@ down:
 	docker compose down
 
 # Starts a fresh emulator (a new, unregistered device) and runs the end-to-end
-# tests against it and the API at localhost:1080. The emulator is left running.
+# tests against it and the API at localhost:1080 (started if it isn't running, see `api`). The emulator is left running.
 # The tests reach both through the Docker host's published ports, since Docker
 # Desktop only has host networking as an opt-in.
 E2E_HOST := http://host.docker.internal
@@ -163,7 +163,17 @@ E2E_TESTS := new_device_setup rp2040_test_recording config_sync trap simple_outp
 # cacophony-config-sync waits only 100ms after config changes, rather than 10s.
 # ssh, which the tests use to run commands in the guest, needs the user the container
 # runs as (the host user's id) to be in /etc/passwd.
-e2e: build stubs
+# The local API the e2e tests need: left alone if something already answers on :1080,
+# else cacophony-web (pinned in guest/versions/cacophony-web.txt) is checked out into
+# upstream/ and started. `make api-down` stops one started this way.
+.PHONY: api api-down
+api:
+	scripts/cacophony-web.sh up
+
+api-down:
+	scripts/cacophony-web.sh down
+
+e2e: build stubs api
 	mkdir -p target/docker
 	printf 'root:x:0:0:root:/root:/bin/sh\ntc2:x:%s:%s::/tmp:/bin/sh\n' $(shell id -u) $(shell id -g) > target/docker/passwd
 	TC2_START_TIME=$(E2E_START_TIME) TC2_CONFIG_SYNC_DELAY=100ms TC2_AUTOLOGIN=0 docker compose up -d --force-recreate
@@ -174,6 +184,16 @@ e2e: build stubs
 		tc2-emu-stubs-builder sh -c 'failed=; for test in $(E2E_TESTS); do \
 			cargo test -p tc2-emu-e2e --test $$test -- --ignored --nocapture --test-threads=1 || failed="$$failed $$test"; done; \
 			[ -z "$$failed" ] || { echo "FAILED:$$failed"; exit 1; }'
+
+# Slowest first (from a run: trap 363s, at_esl 250s, power_cycle 199s, medium_power 110s,
+# classify 105s), so the short ones fill the gaps at the end. new_device_setup is claimed
+# first by worker 0 whatever its place here.
+E2E_SLOWEST_FIRST := trap at_esl power_cycle medium_power classify simple_output config_sync scenes rp2040_test_recording new_device_setup power_mode json_out
+# The same tests over JOBS emulators at once (default 3); see scripts/e2e-parallel.sh.
+JOBS ?= 3
+e2e-parallel: build stubs api
+	mkdir -p target/docker
+	scripts/e2e-parallel.sh $(JOBS) $(E2E_SLOWEST_FIRST)
 
 ssh:
 	$(SSH)

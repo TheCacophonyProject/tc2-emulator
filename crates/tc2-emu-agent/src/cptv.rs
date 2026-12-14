@@ -23,8 +23,10 @@ const LONGITUDE: u8 = b'O';
 const DROPPED_LOCATION_FIELDS: [u8; 3] = [b'A', b'U', b'S']; // Altitude, accuracy, timestamp.
 
 /// What tc2-firmware writes to the motion config field of a user-requested test
-/// recording (startup and shutdown recordings get `status: startup|shutdown`).
-pub const TEST_RECORDING_MOTION_CONFIG: &str = "test: true";
+/// recording, in the same form as startup and shutdown recordings (`status: startup|shutdown`),
+/// which the API turns into the recording's `status` metadata. Released firmware writes
+/// `test: true` instead, until guest/patches/tc2-firmware/0002 is upstream.
+pub const TEST_RECORDING_MOTION_CONFIG: &str = "status: test";
 
 pub struct HeaderUpdate<'a> {
     pub timestamp_micros: u64,
@@ -140,7 +142,7 @@ mod tests {
         assert_eq!(field(TIMESTAMP).unwrap(), 1_800_000_000_000_000u64.to_le_bytes());
         assert_eq!(field(DEVICE_NAME).unwrap(), b"genuinely-harmless-gannet");
         assert_eq!(field(DEVICE_ID).unwrap(), 184u32.to_le_bytes());
-        assert_eq!(field(MOTION_CONFIG).unwrap(), b"test: true");
+        assert_eq!(field(MOTION_CONFIG).unwrap(), b"status: test");
         assert_eq!(field(LATITUDE).unwrap(), (-42.0f32).to_le_bytes());
         assert_eq!(field(LONGITUDE).unwrap(), 172.0f32.to_le_bytes());
         assert_eq!(field(b'A'), None, "altitude dropped");

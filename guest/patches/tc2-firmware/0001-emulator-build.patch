@@ -77,15 +77,16 @@ index 04c1772..68dc46c 100644
   "fugit",
   "log",
 diff --git a/Cargo.toml b/Cargo.toml
-index 942a056..7c9752f 100644
+index 942a056..495b05b 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -12,6 +12,15 @@ doctest = false
+@@ -12,6 +12,16 @@ doctest = false
  bench = false
  required-features = ["no-std"]
  
-+# The firmware on the mocked HAL, against the TC2 emulator's hardware and a real
-+# tc2-agent (see src/emulator/mod.rs).
++# A build of the firmware for the TC2 emulator. It runs on the mocked HAL (as the
++# tests do), but talks to the emulator's hardware models and a real tc2-agent instead
++# of the tests' simulation. See src/emulator/mod.rs.
 +[[bin]]
 +name = "tc2-firmware-emu"
 +path = "src/main_emu.rs"
@@ -96,7 +97,7 @@ index 942a056..7c9752f 100644
  [[test]]
  name = "tc2-firmware-tests"
  path = "src/main_test.rs"
-@@ -32,7 +41,7 @@ defmt-rtt = { version = "1.0.0", optional = true }
+@@ -32,7 +42,7 @@ defmt-rtt = { version = "1.0.0", optional = true }
  panic-probe = { version = "1.0.0", optional = true }
  byteorder = { version = "1.5.0", default-features = false }
  bytemuck = "1.23.1"
@@ -105,7 +106,7 @@ index 942a056..7c9752f 100644
  test-log = { version = "0.2.18", optional = true }
  
  critical-section = { version = "1.2.0", optional = true }
-@@ -104,6 +113,8 @@ no-std = [
+@@ -104,6 +114,8 @@ no-std = [
      "dep:rp2040-hal",
  ]
  
@@ -116,17 +117,20 @@ index 942a056..7c9752f 100644
      "dep:louvre",
 diff --git a/src/emulator/control.rs b/src/emulator/control.rs
 new file mode 100644
-index 0000000..5280642
+index 0000000..bad7638
 --- /dev/null
 +++ b/src/emulator/control.rs
-@@ -0,0 +1,97 @@
-+//! The firmware emulator's control port, for tests to change what the Lepton sees. A
-+//! line protocol over TCP, one request and one reply a line:
+@@ -0,0 +1,100 @@
++//! The firmware emulator's control port, which lets tests change what the Lepton
++//! sees. It's a line-based protocol over TCP: the client sends one request per line,
++//! and gets one reply line back for each.
 +//!
-+//! - `scenes`: the scenes' names, separated by spaces
-+//! - `play NAME`: show the scene, then go back to the held frame
-+//! - `hold`: go back to the held frame now
-+//! - `status`: `hold`, `entering NAME` or `playing NAME`
++//! - `scenes`: replies with the names of all available scenes, separated by spaces.
++//! - `play NAME`: plays the named scene, then returns to the held frame.
++//! - `hold`: stops any scene and returns to the held frame straight away.
++//! - `status`: replies with `hold`, `entering NAME` or `playing NAME`.
++//!
++//! `play` and `hold` reply `ok`; bad requests get a reply starting with `error`.
 +
 +extern crate std;
 +use super::lepton::{Request, SharedControl};
@@ -219,17 +223,18 @@ index 0000000..5280642
 +}
 diff --git a/src/emulator/hw.rs b/src/emulator/hw.rs
 new file mode 100644
-index 0000000..b44941b
+index 0000000..1e67102
 --- /dev/null
 +++ b/src/emulator/hw.rs
-@@ -0,0 +1,86 @@
-+//! I2C transactions on the emulator's device models (tc2-emu-hw), over a unix
-+//! socket. Each transaction is a request, answered before the next one is sent:
+@@ -0,0 +1,89 @@
++//! Sends the firmware's I2C transactions to the emulator's device models
++//! (tc2-emu-hw) over a unix socket. Each transaction is one request followed by one
++//! response; the next request isn't sent until the response has arrived.
 +//!
-+//! - request: `[address: u8][read length: u16 LE][write length: u16 LE][write bytes]`
-+//! - response: `[status: u8][length: u16 LE][bytes]`, where status 0 means the bytes
-+//!   are the data read, and anything else that the transaction failed, with the
-+//!   bytes saying why (UTF-8).
++//! - Request: `[address: u8][read length: u16 LE][write length: u16 LE][write bytes]`
++//! - Response: `[status: u8][length: u16 LE][bytes]`. If status is 0, the transaction
++//!   succeeded and the bytes are the data read. Any other status means it failed, and
++//!   the bytes are a UTF-8 error message.
 +
 +extern crate std;
 +use crate::tests::mocks::bsp::hal::i2c::I2cError;
@@ -254,9 +259,11 @@ index 0000000..b44941b
 +        }
 +    }
 +
-+    /// Writes `write` to `address`, then reads `read_len` bytes. Fails like a NAKed
-+    /// transaction if there's no device there, or tc2-emu-hw isn't reachable, which
-+    /// the firmware retries.
++    /// Writes `write` to `address`, then reads `read_len` bytes back.
++    ///
++    /// If there's no device at `address`, or tc2-emu-hw can't be reached, this
++    /// returns an error, just as a NAKed transaction would on real hardware. The
++    /// firmware already retries failed transactions, so nothing is retried here.
 +    pub fn tx(&mut self, address: u8, write: &[u8], read_len: usize) -> Result<Vec<u8>, I2cError> {
 +        match self.try_tx(address, write, read_len) {
 +            Ok(Ok(data)) if data.len() == read_len => Ok(data),
@@ -311,18 +318,28 @@ index 0000000..b44941b
 +}
 diff --git a/src/emulator/lepton.rs b/src/emulator/lepton.rs
 new file mode 100644
-index 0000000..689017d
+index 0000000..0e04fdc
 --- /dev/null
 +++ b/src/emulator/lepton.rs
-@@ -0,0 +1,316 @@
-+//! The Lepton, in real time: a frame every 115ms (about 8.7 per second).
+@@ -0,0 +1,341 @@
++//! An emulated Lepton camera that produces frames in real time: one every 115ms
++//! (about 8.7 frames per second).
 +//!
-+//! It holds one frame, the first of a CPTV file or a flat one, so that nothing moves
-+//! and nothing is detected. Scenes are CPTV files that can be played on request: the
-+//! frame shown moves to the scene's first frame, plays the scene, and moves back to
-+//! the held frame. The moves are cross-fades that change no pixel by more than
-+//! [`MAX_STEP`] a frame, so that switching never looks like motion to the firmware
-+//! (which sees a change of over 50 raw units on a few pixels), or to thermal-recorder.
++//! By default it shows the same "held" frame over and over, so nothing moves and
++//! nothing triggers a recording. The held frame is the first frame of a CPTV file,
++//! or a flat frame if no file is given.
++//!
++//! Scenes are CPTV files that can be played on request (see control.rs). Playing a
++//! scene happens in three stages:
++//!
++//! 1. Fade from the held frame to the scene's first frame.
++//! 2. Play the scene's frames in order.
++//! 3. Fade back to the held frame.
++//!
++//! Each fade changes no pixel by more than [`MAX_STEP`] per frame. That keeps the
++//! fades from looking like motion to either the firmware (which counts a change of
++//! more than 50 raw units on a few pixels as motion) or thermal-recorder; only the
++//! scene itself should trigger anything.
 +
 +extern crate std;
 +use crate::frame_processing::FrameBuffer;
@@ -338,45 +355,53 @@ index 0000000..689017d
 +use std::time::{Duration, Instant};
 +use std::vec::Vec;
 +
++/// Time between Lepton frames.
 +const FRAME_INTERVAL: Duration = Duration::from_millis(115);
-+/// Raw value of the flat frame, about 17°C for a radiometric Lepton 3.5 (centikelvin).
++/// Every pixel's raw value in the flat frame. A radiometric Lepton 3.5 reports
++/// centikelvin, so this is 290.00K, about 17°C.
 +const FLAT_FRAME_VALUE: u16 = 29_000;
-+/// The most a pixel changes in a frame while moving between the held frame and a scene:
-+/// 0.2°C, a fraction of what the firmware takes for motion.
++/// The most any pixel may change from one frame to the next while fading between the
++/// held frame and a scene. 20 raw units is 0.2°C, well under the firmware's motion
++/// threshold.
 +const MAX_STEP: u16 = 20;
 +
-+/// What the control port asks of the Lepton, taken at the next frame.
++/// A request from the control port. The Lepton picks it up when it makes its next
++/// frame.
 +#[derive(Clone, Debug, PartialEq)]
 +pub enum Request {
 +    Play(String),
 +    Hold,
 +}
 +
-+/// Shared between the Lepton and the control port.
++/// State shared between the Lepton and the control port.
 +#[derive(Default)]
 +pub struct Control {
++    /// The latest request not yet picked up by the Lepton, if any.
 +    pub request: Option<Request>,
-+    /// The scenes' names, for the control port to check requests against.
++    /// The names of all scenes, so the control port can reject unknown ones.
 +    pub scenes: Vec<String>,
-+    /// What the Lepton is showing, for the control port to report.
++    /// What the Lepton is currently showing, for the control port's `status` reply.
 +    pub status: String,
 +}
 +
 +pub type SharedControl = Arc<Mutex<Control>>;
 +
 +enum Mode {
-+    /// Showing (or moving to) the held frame.
++    /// Showing the held frame, or fading back to it after a scene.
 +    Hold,
-+    /// Moving to the first frame of the scene, which is then played.
++    /// Fading to the scene's first frame. Once there, switches to `Playing`.
 +    Entering { scene: String },
-+    /// Playing the scene's frames; `next` is the one to show next.
++    /// Playing the scene's frames; `next` is the index of the next frame to show.
 +    Playing { scene: String, next: usize },
 +}
 +
 +pub struct Lepton {
++    /// The frame shown when no scene is playing.
 +    held: CptvFrame,
++    /// Each scene's frames, by scene name.
 +    scenes: BTreeMap<String, Vec<CptvFrame>>,
-+    /// The frame being shown, whose header fields are the held frame's.
++    /// The frame currently being shown. Only its pixels ever change: its other
++    /// fields (temperatures, FFC times) always stay the held frame's.
 +    shown: CptvFrame,
 +    mode: Mode,
 +    control: SharedControl,
@@ -420,8 +445,9 @@ index 0000000..689017d
 +            thread::sleep(self.next_frame - now);
 +            self.next_frame += FRAME_INTERVAL;
 +        } else {
-+            // The firmware fell behind, or wasn't reading frames: carry on from now,
-+            // as the Lepton doesn't wait for it.
++            // The next frame is already overdue: the firmware fell behind, or wasn't
++            // reading frames. A real Lepton doesn't wait for the firmware, so don't
++            // try to catch up; just schedule the next frame from now.
 +            self.next_frame = now + FRAME_INTERVAL;
 +        }
 +    }
@@ -432,7 +458,8 @@ index 0000000..689017d
 +        self.frame_num += 1;
 +    }
 +
-+    /// Moves what's shown on by a frame.
++    /// Advances what's shown by one frame, first acting on any new request from the
++    /// control port.
 +    fn step(&mut self) {
 +        let request = self.control.lock().unwrap().request.take();
 +        match request {
@@ -461,8 +488,9 @@ index 0000000..689017d
 +            }
 +            Mode::Playing { scene, next } => {
 +                let frames = &self.scenes[scene.as_str()];
-+                // The scene's own frames, which move as the scene does. Its header
-+                // fields stay the held frame's, as the Lepton's don't change.
++                // Show the scene's next frame as-is, with no limit on how much it
++                // changes. Only the pixels are copied: the other fields stay the held
++                // frame's, as the camera itself hasn't changed.
 +                self.shown.image_data = frames[*next].image_data.clone();
 +                *next += 1;
 +                if *next >= frames.len() {
@@ -480,8 +508,8 @@ index 0000000..689017d
 +    }
 +}
 +
-+/// Moves each pixel of `frame` towards `target` by at most [`MAX_STEP`]. True once it's
-+/// there.
++/// One step of a fade: moves each pixel of `frame` towards `target` by at most
++/// [`MAX_STEP`]. Returns true once `frame` matches `target` exactly.
 +fn move_towards(frame: &mut CptvFrame, target: &[u16]) -> bool {
 +    let mut arrived = true;
 +    for (px, &want) in frame.image_data.view_mut(0, 0, 160, 120).zip(target) {
@@ -494,6 +522,7 @@ index 0000000..689017d
 +    arrived
 +}
 +
++/// The first frame of the CPTV file at `path`, skipping any background frames.
 +fn first_frame(path: &Path) -> Result<CptvFrame, String> {
 +    let mut decoder = CptvDecoder::<std::fs::File>::from_path(path)
 +        .map_err(|e| format!("opening {}: {e:?}", path.display()))?;
@@ -507,7 +536,8 @@ index 0000000..689017d
 +    }
 +}
 +
-+/// Every `*.cptv` in `dir`, by file name without the extension.
++/// Loads every `*.cptv` file in `dir` as a scene, named after the file without its
++/// extension (so `cat.cptv` becomes the scene `cat`). Background frames are skipped.
 +fn load_scenes(dir: &Path) -> Result<BTreeMap<String, Vec<CptvFrame>>, String> {
 +    let mut scenes = BTreeMap::new();
 +    let entries = std::fs::read_dir(dir).map_err(|e| format!("reading {}: {e}", dir.display()))?;
@@ -588,14 +618,16 @@ index 0000000..689017d
 +
 +    #[test]
 +    fn plays_a_scene_without_a_jump_into_or_out_of_it() {
-+        // A scene that's 1000 raw units (10°C) from the held frame.
++        // The scene starts 1000 raw units (10°C) away from the held frame, so a jump
++        // straight into it would look like motion.
 +        let mut lepton = lepton(29_000, &[30_000, 30_500, 30_000]);
 +        lepton.control.lock().unwrap().request = Some(Request::Play("scene".into()));
 +        let mut previous = pixel(&lepton);
 +        let mut shown = Vec::new();
 +        for _ in 0..400 {
-+            // The scene's own frames move as the scene does; moving between them and the
-+            // held frame is never more than a step.
++            // While the scene plays, its frames are shown exactly as recorded. During
++            // the fades in and out, no frame may differ from the last by more than
++            // MAX_STEP.
 +            let playing = matches!(lepton.mode, Mode::Playing { .. });
 +            lepton.step();
 +            let now = pixel(&lepton);
@@ -633,33 +665,39 @@ index 0000000..689017d
 +}
 diff --git a/src/emulator/link.rs b/src/emulator/link.rs
 new file mode 100644
-index 0000000..8dd54b0
+index 0000000..510857b
 --- /dev/null
 +++ b/src/emulator/link.rs
-@@ -0,0 +1,551 @@
-+//! The RP2040 end of tc2-agent's emulated link (`--rp2040-link`, see tc2-agent's
-+//! rp2040_link.rs), standing in for the ping line, the SPI bus and the run pin.
-+//! tc2-agent is the SPI master, so the RP2040 only answers it. Each message is
-+//! `[kind: u8][length: u32 LE][payload]`:
+@@ -0,0 +1,595 @@
++//! The RP2040's end of the emulated link to tc2-agent. On real hardware the RP2040
++//! and the Pi are connected by a ping line, an SPI bus and the RP2040's run pin; in
++//! the emulator, all three are replaced by messages over one socket. tc2-agent's end
++//! is enabled with `--rp2040-link` (see rp2040_link.rs in tc2-agent).
 +//!
-+//! - `PING` (RP2040 -> agent): a transfer is ready.
-+//! - `ACK` (agent -> RP2040): the agent answered the ping.
-+//! - `READ` (agent -> RP2040): clock in the u32 LE byte count in the payload,
-+//!   answered with `DATA`.
-+//! - `DATA` (RP2040 -> agent): the bytes clocked in.
-+//! - `WRITE` (agent -> RP2040): bytes clocked out, the reply to a transfer.
-+//! - `RESTART` (agent -> RP2040): the run pin was toggled.
++//! tc2-agent is the SPI master, so it drives every transfer; the RP2040 only
++//! responds. Each message is `[kind: u8][length: u32 LE][payload]`, and is one of:
 +//!
-+//! The socket is QEMU's, for the guest's virtio-serial port. It's reconnected
-+//! whenever it closes, e.g. while QEMU restarts.
++//! - `PING` (RP2040 -> agent): the RP2040 has a transfer ready.
++//! - `ACK` (agent -> RP2040): tc2-agent has answered the ping.
++//! - `READ` (agent -> RP2040): tc2-agent clocks in some bytes from the RP2040. The
++//!   payload is the byte count (u32 LE), and the RP2040 answers with `DATA`.
++//! - `DATA` (RP2040 -> agent): the bytes for a `READ`.
++//! - `WRITE` (agent -> RP2040): tc2-agent's reply to a transfer.
++//! - `RESTART` (agent -> RP2040): tc2-agent toggled the run pin to restart the
++//!   RP2040.
 +//!
-+//! As on the hardware, where the Pi clocks the SPI bus, the RP2040 doesn't decide
-+//! how much of a transfer is read: its DMA sends the buffer for as long as tc2-agent
-+//! reads, and the transfer ends when tc2-agent has read it all, moves on (e.g. to
-+//! write its reply), or stalls. And tc2-agent's reads always complete: outside a
-+//! transfer they get zeros. That matters when the firmware gives
-+//! up waiting on a ping that tc2-agent then answers late: tc2-agent reads junk and
-+//! moves on, rather than waiting on bytes that never come.
++//! The socket is QEMU's, connected to a virtio-serial port in the guest. If it
++//! closes (e.g. while QEMU restarts), it's reconnected.
++//!
++//! On the real hardware the Pi drives the SPI clock, so the RP2040 can't decide how
++//! much of a transfer gets read. Its DMA keeps sending the buffer for as long as
++//! tc2-agent keeps reading. The transfer ends when tc2-agent has read everything,
++//! moves on to something else (such as writing its reply), or stops reading.
++//!
++//! Also as on the hardware, tc2-agent's reads always get an answer: a read that
++//! arrives outside a transfer gets zeros. This matters when the firmware gives up
++//! waiting for a ping's `ACK` and tc2-agent answers late: tc2-agent then reads junk
++//! and moves on, instead of waiting forever for bytes that will never be sent.
 +
 +extern crate std;
 +use byteorder::{ByteOrder, LittleEndian};
@@ -682,36 +720,46 @@ index 0000000..8dd54b0
 +const WRITE: u8 = 5;
 +const RESTART: u8 = 6;
 +
-+// Where the link is in a transfer, shared with the reader thread.
++// The link's progress through a transfer. Stored in `Link::state`, which the
++// reader thread also reads and updates.
++
++/// No transfer in progress.
 +const IDLE: u8 = 0;
-+/// A ping was sent and the firmware is waiting for the ACK.
++/// A ping has been sent, and the firmware is waiting for tc2-agent's `ACK`.
 +const PINGING: u8 = 1;
-+/// tc2-agent acknowledged the ping, and reads until the transfer ends.
++/// tc2-agent has acknowledged the ping, and is reading the transfer.
 +const IN_TRANSFER: u8 = 2;
 +
-+/// How long tc2-agent may take to start reading after its ACK, or to reply.
++/// How long tc2-agent has to start reading after its `ACK`, or to send its reply.
 +const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
-+/// A gap between tc2-agent's reads this long ends the transfer, as the firmware
-+/// aborts a stalled DMA transfer.
++/// If tc2-agent goes this long between reads, the transfer is over. This mirrors the
++/// firmware aborting a stalled DMA transfer.
 +const STALL_TIMEOUT: Duration = Duration::from_millis(500);
 +
-+/// How long a write to tc2-agent may block. QEMU stops reading the port while the guest
-+/// is off (it runs with `-no-shutdown`, paused), so once the buffers fill a write would
-+/// block for good, and the firmware with it, when it should find out the Pi is gone.
++/// The longest a write to tc2-agent may block before it's treated as failed.
++///
++/// While the guest is powered off, QEMU (run with `-no-shutdown`) is paused and stops
++/// reading from the port. Once the socket buffers fill up, a write would block
++/// forever, hanging the firmware, when the firmware should instead notice that the
++/// Pi isn't answering.
 +#[cfg(not(test))]
 +const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 +#[cfg(test)]
 +const WRITE_TIMEOUT: Duration = Duration::from_millis(200);
 +
 +pub struct Link {
-+    /// The current connection's write half, if connected.
++    /// The write half of the current connection, or `None` while disconnected.
 +    writer: Arc<Mutex<Option<UnixStream>>>,
++    /// Messages from tc2-agent, passed on by the reader thread.
 +    messages: Receiver<(u8, Vec<u8>)>,
++    /// Set when tc2-agent asks for a restart; see [`Link::take_restart`].
 +    restart: Arc<AtomicBool>,
-+    /// [`IDLE`], [`PINGING`] or [`IN_TRANSFER`]. Outside a transfer, the reader
-+    /// answers reads itself and drops late ACKs.
++    /// [`IDLE`], [`PINGING`] or [`IN_TRANSFER`]. When there's no transfer in
++    /// progress, the reader thread answers `READ`s with zeros itself, and drops any
++    /// `ACK` that arrives too late.
 +    state: Arc<AtomicU8>,
-+    /// A message that ended a transfer, for the next [`Link::receive`].
++    /// A message that arrived during a transfer and ended it (e.g. tc2-agent's
++    /// `WRITE`). It's held here so the next [`Link::receive`] returns it.
 +    pending: Option<(u8, Vec<u8>)>,
 +}
 +
@@ -737,7 +785,7 @@ index 0000000..8dd54b0
 +        }
 +    }
 +
-+    /// Whether tc2-agent asked for a restart since the last call.
++    /// Whether tc2-agent has asked for a restart since this was last called.
 +    pub fn take_restart(&self) -> bool {
 +        self.restart.swap(false, Ordering::SeqCst)
 +    }
@@ -746,8 +794,11 @@ index 0000000..8dd54b0
 +        send(&self.writer, kind, payload)
 +    }
 +
-+    /// The next message from tc2-agent before `deadline`, other than a restart,
-+    /// which is flagged for [`Link::take_restart`] and ends the wait.
++    /// Waits until `deadline` for the next message from tc2-agent. Returns `None`
++    /// on timeout.
++    ///
++    /// A `RESTART` isn't returned: it's recorded for [`Link::take_restart`], and
++    /// ends the wait early with `None`.
 +    fn receive(&mut self, deadline: Instant) -> Option<(u8, Vec<u8>)> {
 +        if let Some(message) = self.pending.take() {
 +            return Some(message);
@@ -763,9 +814,11 @@ index 0000000..8dd54b0
 +        }
 +    }
 +
-+    /// Pings tc2-agent; true if it acknowledged within `wait`.
++    /// Pings tc2-agent. Returns true if it acknowledged the ping within `wait`.
 +    pub fn ping(&mut self, wait: Duration) -> bool {
-+        // Anything left over belongs to a transfer that was given up on.
++        // Any messages still queued belong to an earlier transfer that was abandoned.
++        // Clear them out, answering any reads with zeros so tc2-agent isn't left
++        // waiting.
 +        self.state.store(IDLE, Ordering::SeqCst);
 +        self.pending = None;
 +        while let Ok((kind, payload)) = self.messages.try_recv() {
@@ -796,7 +849,11 @@ index 0000000..8dd54b0
 +                None => break,
 +            }
 +        }
-+        // Give up, unless the ACK came in just now.
++        // Timed out. Give up on the ping by moving from PINGING back to IDLE, so the
++        // reader thread drops any ACK that arrives from now on. If the state is no
++        // longer PINGING, the reader thread got an ACK just before the timeout and
++        // has already moved to IN_TRANSFER, so that ACK is on its way: wait for it
++        // (unless a restart was asked for, which ends the ping regardless).
 +        if self
 +            .state
 +            .compare_exchange(PINGING, IDLE, Ordering::SeqCst, Ordering::SeqCst)
@@ -811,9 +868,9 @@ index 0000000..8dd54b0
 +        )
 +    }
 +
-+    /// Answers tc2-agent's reads with `bytes`, the transfer the firmware's DMA
-+    /// would send, until the transfer ends (see the module docs). Reads past the end
-+    /// of `bytes` get zeros.
++    /// Answers tc2-agent's reads with successive chunks of `bytes` (the buffer the
++    /// firmware's DMA would send), until the transfer ends as described in the
++    /// module docs. Any part of a read beyond the end of `bytes` gets zeros.
 +    pub fn serve_reads(&mut self, bytes: &[u8]) {
 +        self.serve_transfer_reads(bytes);
 +        self.state.store(IDLE, Ordering::SeqCst);
@@ -836,7 +893,9 @@ index 0000000..8dd54b0
 +                    wait = STALL_TIMEOUT;
 +                }
 +                Some(message) => {
-+                    // tc2-agent has read what it wanted, e.g. it's replying.
++                    // Something other than a READ (usually tc2-agent's WRITE reply)
++                    // means tc2-agent has read all it wants. Keep the message for
++                    // the next receive().
 +                    self.pending = Some(message);
 +                    return;
 +                }
@@ -851,8 +910,9 @@ index 0000000..8dd54b0
 +        }
 +    }
 +
-+    /// Fills `dst` with tc2-agent's reply to the transfer just read, or zeros (an
-+    /// invalid reply) if none comes.
++    /// Fills `dst` with tc2-agent's reply to the transfer it just read. If no reply
++    /// arrives, `dst` is filled with zeros, which the firmware treats as an invalid
++    /// reply.
 +    pub fn receive_write(&mut self, dst: &mut [u8]) {
 +        dst.fill(0);
 +        match self.receive(Instant::now() + TRANSFER_TIMEOUT) {
@@ -881,14 +941,17 @@ index 0000000..8dd54b0
 +    if stream.write_all(&message).is_ok() {
 +        return true;
 +    }
-+    // Part of the message may have been written, so the connection can't be used
-+    // again: close it, which has the reader connect afresh.
++    // The write failed or timed out, possibly after sending part of the message, so
++    // the stream is no longer in sync and can't be used again. Shut it down: the
++    // reader thread then sees the connection close, and reconnects.
 +    let _ = stream.shutdown(Shutdown::Both);
 +    *writer = None;
 +    false
 +}
 +
-+/// Reads tc2-agent's messages from the socket for [`Link`].
++/// Runs on its own thread: keeps the socket connected, reads tc2-agent's messages,
++/// and passes them on to the [`Link`]. Some messages are handled here instead; see
++/// [`Reader::handle`].
 +struct Reader {
 +    writer: Arc<Mutex<Option<UnixStream>>>,
 +    messages: Sender<(u8, Vec<u8>)>,
@@ -923,12 +986,16 @@ index 0000000..8dd54b0
 +        }
 +    }
 +
-+    /// False once the [`Link`] is gone.
++    /// Handles one message from tc2-agent, passing it on to the [`Link`] unless it's
++    /// dealt with here. Returns false once the [`Link`] has been dropped, which stops
++    /// the reader thread.
 +    fn handle(&self, kind: u8, payload: Vec<u8>) -> bool {
 +        match kind {
 +            RESTART => self.restart.store(true, Ordering::SeqCst),
-+            // tc2-agent's reads follow its ACK, so start the transfer here, before
-+            // they can arrive. An ACK of a ping the firmware gave up on is dropped.
++            // tc2-agent starts reading straight after its ACK, so the transfer has to
++            // be marked as started here, before those reads arrive (otherwise they'd
++            // be answered with zeros below). If the firmware has already given up on
++            // the ping, the ACK is late, and is dropped.
 +            ACK => {
 +                if self
 +                    .state
@@ -958,7 +1025,8 @@ index 0000000..8dd54b0
 +    Some((header[0], payload))
 +}
 +
-+/// Zeros for a `READ` of the byte count in `payload`.
++/// A buffer of zeros as long as the byte count in a `READ`'s `payload` (empty if the
++/// payload isn't a valid u32).
 +fn zeros(payload: &[u8]) -> Vec<u8> {
 +    let count = if payload.len() == 4 {
 +        LittleEndian::read_u32(payload) as usize
@@ -970,7 +1038,7 @@ index 0000000..8dd54b0
 +
 +#[cfg(test)]
 +mod tests {
-+    //! The test plays tc2-agent's end of the link.
++    //! In these tests, `Agent` plays tc2-agent's end of the link.
 +    use super::*;
 +    use std::os::unix::net::UnixListener;
 +
@@ -1023,7 +1091,8 @@ index 0000000..8dd54b0
 +        stream
 +            .set_read_timeout(Some(Duration::from_secs(5)))
 +            .unwrap();
-+        // The link is usable once its reader has registered the connection.
++        // The link isn't usable until its reader thread has stored the connection's
++        // write half.
 +        while link.writer.lock().unwrap().is_none() {
 +            thread::sleep(Duration::from_millis(1));
 +        }
@@ -1033,8 +1102,9 @@ index 0000000..8dd54b0
 +    /// The transfer header: type, length and CRC, each twice.
 +    const HEADER_LENGTH: usize = 18;
 +
-+    /// A transfer as the firmware's DMA sends it: header, then `payload_length`
-+    /// bytes, then the rest of the buffer.
++    /// A buffer as the firmware's DMA would send it: a header, then `payload_length`
++    /// bytes of payload, then 100 more bytes (the DMA buffer is usually bigger than
++    /// the data in it).
 +    fn transfer(payload_length: u32) -> Vec<u8> {
 +        let mut bytes = std::vec![0x42u8; HEADER_LENGTH + payload_length as usize + 100];
 +        bytes[0] = 9;
@@ -1055,7 +1125,8 @@ index 0000000..8dd54b0
 +        let agent = thread::spawn(move || {
 +            agent.expect(PING);
 +            agent.send(ACK, &[]);
-+            // As tc2-agent does: a fixed first read, then the rest of the payload.
++            // Read the way tc2-agent does: a fixed-size first read (which includes
++            // the header), then a second read for the rest of the payload.
 +            let first = agent.read(2066);
 +            let rest = agent.read(3018 - 2066);
 +            agent.send(WRITE, &[1, 2, 3, 4]);
@@ -1079,7 +1150,8 @@ index 0000000..8dd54b0
 +            agent.expect(PING);
 +            agent.send(ACK, &[]);
 +            let first = agent.read(2066);
-+            // The transfer is over; another read is answered by the reader.
++            // The first read covered the whole transfer, so it's over. This read
++            // arrives outside a transfer, so the reader thread answers it with zeros.
 +            let after = agent.read(16);
 +            (first, after)
 +        });
@@ -1096,11 +1168,12 @@ index 0000000..8dd54b0
 +        let (mut link, mut agent) = connected();
 +        assert!(!link.ping(Duration::from_millis(20)));
 +        agent.expect(PING);
-+        // tc2-agent answers the ping after the firmware gave up on it, and reads.
++        // tc2-agent acknowledges the ping after the firmware has given up on it, then
++        // starts reading. It should get zeros, not hang.
 +        agent.send(ACK, &[]);
 +        assert_eq!(agent.read(2066), std::vec![0u8; 2066]);
 +
-+        // The next ping isn't confused by the late ACK.
++        // The late ACK mustn't be mistaken for an answer to the next ping.
 +        let bytes = transfer(10);
 +        let expected = bytes.clone();
 +        let agent = thread::spawn(move || {
@@ -1115,7 +1188,9 @@ index 0000000..8dd54b0
 +
 +    #[test]
 +    fn transfer_read_to_the_end_finishes_without_waiting() {
-+        // Like a raw frame: tc2-agent reads the whole buffer and writes no reply.
++        // As with a raw frame, tc2-agent reads the whole buffer and sends no reply.
++        // serve_reads should return as soon as the last byte is read, rather than
++        // waiting for STALL_TIMEOUT.
 +        let (mut link, mut agent) = connected();
 +        let bytes = transfer(39_040);
 +        let expected = bytes.clone();
@@ -1141,7 +1216,7 @@ index 0000000..8dd54b0
 +        let agent = thread::spawn(move || {
 +            agent.expect(PING);
 +            agent.send(ACK, &[]);
-+            // Reads only the start, then stops.
++            // Read only the start of the transfer, then stop reading.
 +            assert_eq!(agent.read(2066).len(), 2066);
 +            agent
 +        });
@@ -1179,7 +1254,8 @@ index 0000000..8dd54b0
 +
 +    #[test]
 +    fn a_write_that_blocks_closes_the_connection() {
-+        // An agent that doesn't read, as with the Pi powered off and QEMU stopped.
++        // The agent never reads, as when the Pi is powered off and QEMU is paused.
++        // A large write fills the socket buffers and blocks until WRITE_TIMEOUT.
 +        let (mut link, _agent) = connected();
 +        let started = Instant::now();
 +        assert!(!link.send(DATA, &std::vec![0u8; 16 << 20]));
@@ -1190,27 +1266,31 @@ index 0000000..8dd54b0
 +}
 diff --git a/src/emulator/mod.rs b/src/emulator/mod.rs
 new file mode 100644
-index 0000000..678f3d8
+index 0000000..398a9e5
 --- /dev/null
 +++ b/src/emulator/mod.rs
-@@ -0,0 +1,219 @@
-+//! Runs the firmware in the TC2 emulator's container, next to QEMU, in place of the
-+//! RP2040. The firmware is the same code the tests run on the mocked HAL; only the
-+//! world outside the RP2040 differs (see `tests::mocks::world`):
+@@ -0,0 +1,235 @@
++//! Runs the firmware as the TC2 emulator's RP2040. It runs in the emulator's
++//! container, alongside QEMU (which emulates the Pi).
 +//!
-+//! - I2C1, the bus shared with the Pi, goes to the emulator's device models
-+//!   (`tc2-emu-hw`), so the firmware and the Pi see the same ATtiny and RTC.
-+//! - The SPI link and ping line to the Pi go to a real tc2-agent in the guest, run
-+//!   with `--rp2040-link`, over QEMU's socket for a virtio-serial port.
-+//! - The Lepton's frames come from a CPTV file.
-+//! - Time is real time.
-+//! - Scenes: CPTV files the Lepton plays on request through a control port.
++//! The firmware code is the same code the tests run on the mocked HAL. The only
++//! difference is the "world" outside the RP2040 that the mocks talk to (see
++//! `tests::mocks::world`). Here, that world is:
 +//!
-+//! The RP2040's own peripherals (flash, DMA, PIO) are the mocks the tests use.
++//! - I2C1 (the bus shared with the Pi): the emulator's device models in
++//!   `tc2-emu-hw`, so the firmware and the Pi see the same ATtiny and RTC.
++//! - The SPI bus and ping line to the Pi: a real tc2-agent running in the guest with
++//!   `--rp2040-link`, reached through QEMU's socket for a virtio-serial port (see
++//!   link.rs).
++//! - The Lepton: frames from CPTV files, at the real frame rate (see lepton.rs).
++//!   Tests can ask it to play a scene through a control port (see control.rs).
++//! - Time: real time, not simulated.
 +//!
-+//! When tc2-agent restarts the RP2040 (by toggling its run pin), the firmware is
-+//! stopped at its next HAL call by unwinding with [`Restart`], and starts again from
-+//! `real_main`, much as a reset would.
++//! The RP2040's own peripherals (flash, DMA, PIO) use the same mocks as the tests.
++//!
++//! tc2-agent can restart the RP2040 by toggling its run pin. When it does, the
++//! firmware's next HAL call panics with [`Restart`], which unwinds the firmware back
++//! to [`run`]. `run` then starts it again from `real_main`, much as a reset would.
 +
 +mod control;
 +mod hw;
@@ -1233,23 +1313,28 @@ index 0000000..678f3d8
 +use std::time::{Duration, Instant};
 +use std::{env, panic, process, thread};
 +
-+/// The panic payload that restarts the firmware.
++/// The panic payload used to stop the firmware so it can be restarted. It's caught
++/// in [`run`], and isn't reported as a panic.
 +pub struct Restart;
 +
++/// Command-line options.
 +struct Options {
-+    /// tc2-emu-hw's socket for the RP2040's I2C transactions.
++    /// tc2-emu-hw's unix socket, for the RP2040's I2C transactions.
 +    hw_socket: PathBuf,
-+    /// QEMU's socket for the guest's rp2040 virtio-serial port.
++    /// QEMU's unix socket for the guest's rp2040 virtio-serial port.
 +    link_socket: PathBuf,
-+    /// The Lepton holds the first frame of this file; a flat frame if not given.
++    /// A CPTV file whose first frame the Lepton shows while no scene is playing. If
++    /// not given, a flat frame is used.
 +    cptv: Option<PathBuf>,
-+    /// CPTV files here are scenes the Lepton can be asked to play, named by file name
-+    /// without the extension.
++    /// A directory of CPTV files, each a scene the Lepton can be asked to play. A
++    /// scene's name is its file name without the extension.
 +    scenes: Option<PathBuf>,
-+    /// Address for the control port (see control.rs); none if not given.
++    /// The address to serve the control port on (see control.rs). If not given,
++    /// there's no control port.
 +    control: Option<String>,
-+    /// The shortest time to wait for tc2-agent to answer a ping. The firmware waits
-+    /// as little as 300µs, which an emulated Pi can't manage.
++    /// The minimum time to wait for tc2-agent to answer a ping. The firmware may
++    /// wait as little as 300µs, which is too short for an emulated Pi, so shorter
++    /// waits are raised to this.
 +    min_ping_wait: Duration,
 +}
 +
@@ -1322,6 +1407,8 @@ index 0000000..678f3d8
 +        started: Instant::now(),
 +    }));
 +
++    // Report panics as usual, except for Restart, which is how restarts are
++    // signalled rather than an error.
 +    let report_panic = panic::take_hook();
 +    panic::set_hook(Box::new(move |info| {
 +        if !info.payload().is::<Restart>() {
@@ -1333,22 +1420,27 @@ index 0000000..678f3d8
 +        match panic::catch_unwind(real_main) {
 +            Ok(()) => info!("Firmware returned, restarting"),
 +            Err(payload) if payload.is::<Restart>() => info!("Restarted by tc2-agent"),
-+            // The real RP2040 halts. Exiting makes the failure visible.
++            // Any other panic is a firmware bug. A real RP2040 would halt; exiting
++            // instead makes the failure visible.
 +            Err(_) => process::exit(101),
 +        }
 +    }
 +}
 +
++/// The world outside the RP2040, as the emulator provides it (see the module docs).
 +struct EmulatorWorld {
 +    hw: Hw,
 +    link: Link,
 +    lepton: Lepton,
 +    min_ping_wait: Duration,
++    /// When the emulator started, which the RP2040's timer counts from.
 +    started: Instant,
 +}
 +
 +impl EmulatorWorld {
-+    /// Stops the firmware if tc2-agent has asked for a restart.
++    /// If tc2-agent has asked for a restart, stops the firmware by panicking with
++    /// [`Restart`]. Called from the `World` methods that talk to devices or wait,
++    /// so a restart takes effect at the firmware's next such call.
 +    fn check_restart(&mut self) {
 +        if self.link.take_restart() {
 +            panic::panic_any(Restart);
@@ -1415,13 +1507,14 @@ index 0000000..678f3d8
 +}
 diff --git a/src/main_emu.rs b/src/main_emu.rs
 new file mode 100644
-index 0000000..199224d
+index 0000000..e13ca0d
 --- /dev/null
 +++ b/src/main_emu.rs
-@@ -0,0 +1,36 @@
-+//! The firmware built for the TC2 emulator: it runs on the mocked HAL, like the
-+//! tests, but against the emulator's ATtiny and RTC and a real tc2-agent rather
-+//! than the tests' simulation. See `emulator/mod.rs`.
+@@ -0,0 +1,37 @@
++//! The entry point for the firmware built for the TC2 emulator (`tc2-firmware-emu`).
++//! It runs on the mocked HAL, as the tests do, but instead of the tests' simulation
++//! it talks to the emulator's ATtiny and RTC models and a real tc2-agent. See
++//! `emulator/mod.rs`.
 +#![warn(clippy::all, clippy::pedantic)]
 +mod attiny_rtc_i2c;
 +mod audio_task;
@@ -1456,10 +1549,10 @@ index 0000000..199224d
 +    emulator::run();
 +}
 diff --git a/src/tests/helpers.rs b/src/tests/helpers.rs
-index 79e714d..99f81ff 100644
+index 8a59091..3eba8fa 100644
 --- a/src/tests/helpers.rs
 +++ b/src/tests/helpers.rs
-@@ -118,8 +118,7 @@ pub fn simulate_camera_with_config(
+@@ -122,8 +122,7 @@ pub fn simulate_camera_with_config(
      loop {
          let now = TEST_SIM_STATE.with(|state| {
              let mut state = state.borrow_mut();
@@ -1470,7 +1563,7 @@ index 79e714d..99f81ff 100644
              if let Some(fw) = &state.firmware_device_config {
                  // In continuous mode, always update the window
 diff --git a/src/tests/mocks/bsp/hal/i2c.rs b/src/tests/mocks/bsp/hal/i2c.rs
-index 8636c89..6152272 100644
+index 8636c89..32e2c16 100644
 --- a/src/tests/mocks/bsp/hal/i2c.rs
 +++ b/src/tests/mocks/bsp/hal/i2c.rs
 @@ -7,6 +7,7 @@ use crate::attiny_rtc_i2c::{
@@ -1481,7 +1574,7 @@ index 8636c89..6152272 100644
  use crate::tests::test_state::test_global_state::TEST_SIM_STATE;
  use byteorder::{BigEndian, ByteOrder};
  use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
-@@ -90,6 +91,32 @@ impl<A, B> I2C<I2C1, (A, B)> {
+@@ -90,6 +91,33 @@ impl<A, B> I2C<I2C1, (A, B)> {
      }
  
      pub fn write(&mut self, address: u8, payload: &[u8]) -> Result<(), I2cError> {
@@ -1506,7 +1599,8 @@ index 8636c89..6152272 100644
 +    }
 +}
 +
-+/// The simulated ATtiny and RTC, for [`crate::tests::mocks::world::SimulatedWorld`].
++/// The tests' simulated ATtiny and RTC on I2C1. Only used by
++/// [`crate::tests::mocks::world::SimulatedWorld`]; other worlds handle I2C1 themselves.
 +pub(crate) mod simulated {
 +    use super::*;
 +
@@ -1514,7 +1608,7 @@ index 8636c89..6152272 100644
          // NOTE: In between writes we might want to advance the state of the external simulated devices.
  
          // We might actually want to write a state to some external device (rpi power on state)
-@@ -199,8 +226,7 @@ impl<A, B> I2C<I2C1, (A, B)> {
+@@ -199,8 +227,7 @@ impl<A, B> I2C<I2C1, (A, B)> {
          Ok(())
      }
  
@@ -1524,7 +1618,7 @@ index 8636c89..6152272 100644
          address: u8,
          request: &[u8],
          payload: &mut [u8],
-@@ -342,11 +368,4 @@ impl<A, B> I2C<I2C1, (A, B)> {
+@@ -342,11 +369,4 @@ impl<A, B> I2C<I2C1, (A, B)> {
          }
          Ok(())
      }
@@ -1537,10 +1631,10 @@ index 8636c89..6152272 100644
 -    }
  }
 diff --git a/src/tests/mocks/bsp/hal/mod.rs b/src/tests/mocks/bsp/hal/mod.rs
-index 3757de8..d2752ee 100644
+index a3ebc06..9cf7728 100644
 --- a/src/tests/mocks/bsp/hal/mod.rs
 +++ b/src/tests/mocks/bsp/hal/mod.rs
-@@ -5,37 +5,33 @@ pub mod spi;
+@@ -5,50 +5,35 @@ pub mod spi;
  
  use crate::re_exports::bsp::hal::clocks::ClocksManager;
  use crate::re_exports::bsp::pac::{RESETS, TIMER};
@@ -1557,11 +1651,13 @@ index 3757de8..d2752ee 100644
      use fugit::MicrosDurationU32;
  
 +    std::thread_local! {
++        /// The duration of the most recently scheduled alarm.
 +        static ALARM_TIMEOUT_MICROS: Cell<u32> = const { Cell::new(0) };
 +    }
 +
-+    /// The firmware only uses the alarm as the timeout while it pings the Pi, so
-+    /// `finished` means the Pi didn't answer the ping in time.
++    /// The firmware only uses the alarm as a timeout while pinging the Pi. So
++    /// `finished` does the ping itself (through the world), using the scheduled
++    /// duration as the timeout, and returns true if the Pi didn't answer in time.
      pub trait Alarm {
 -        fn schedule(&self, _when: MicrosDurationU32) -> Result<(), ()> {
 +        fn schedule(&self, when: MicrosDurationU32) -> Result<(), ()> {
@@ -1572,12 +1668,25 @@ index 3757de8..d2752ee 100644
          fn enable_interrupt(&self) {}
          fn finished(&self) -> bool {
 -            TEST_SIM_STATE.with(|s| {
--                let s = s.borrow();
+-                let mut s = s.borrow_mut();
 -                if s.offloads_fail_on_restart_iteration
 -                    .is_some_and(|r| r == s.restart_num)
 -                {
 -                    // The pi fails to respond during this restart iteration for test purposes.
 -                    return true;
+-                }
+-                if let Some(n) = s.offloads_fail_after_n_files
+-                    && s.files_offloaded.len() >= n
+-                {
+-                    // The pi stops responding part way through an offload, but only during
+-                    // the first restart iteration where we've reached n offloaded files.
+-                    let restart_num = s.restart_num;
+-                    let failed_on = *s
+-                        .offloads_failed_after_n_files_on_restart_iteration
+-                        .get_or_insert(restart_num);
+-                    if failed_on == restart_num {
+-                        return true;
+-                    }
 -                }
 -                if s.camera_state.pi_is_powered_on() {
 -                    // Pi is ready to receive
@@ -1591,7 +1700,7 @@ index 3757de8..d2752ee 100644
          }
          fn clear_interrupt(&self) {}
          fn cancel(&self) {}
-@@ -57,15 +53,14 @@ impl Timer {
+@@ -70,15 +55,14 @@ impl Timer {
      }
  
      pub fn get_counter(&self) -> Instant {
@@ -1612,7 +1721,7 @@ index 3757de8..d2752ee 100644
      }
  
      pub fn alarm_0(&mut self) -> Option<timer::Alarm0> {
-@@ -665,7 +660,7 @@ pub mod dma {
+@@ -678,7 +662,7 @@ pub mod dma {
          use crate::re_exports::bsp::hal::dma::{CH0, Channel};
          use crate::re_exports::bsp::hal::pio::{SM0, Tx};
          use crate::re_exports::bsp::pac::PIO0;
@@ -1621,7 +1730,7 @@ index 3757de8..d2752ee 100644
  
          pub trait TransferExt {
              type Channel;
-@@ -762,7 +757,7 @@ pub mod dma {
+@@ -775,7 +759,7 @@ pub mod dma {
                  use crate::tests::test_state::test_global_state::TEST_SIM_STATE;
                  let end = ReadAddress::end_address(&self.rx);
                  TEST_SIM_STATE.with(|s| s.borrow_mut().dma_read_address = end);
@@ -1630,7 +1739,7 @@ index 3757de8..d2752ee 100644
                  (self.ch, self.rx, self.tx)
              }
          }
-@@ -781,7 +776,7 @@ pub mod dma {
+@@ -794,7 +778,7 @@ pub mod dma {
              }
  
              fn wait(self) -> (Self::Channel, Self::RX, Self::TX) {
@@ -1639,7 +1748,7 @@ index 3757de8..d2752ee 100644
                  (self.ch, self.rx, self.tx)
              }
          }
-@@ -800,7 +795,7 @@ pub mod dma {
+@@ -813,7 +797,7 @@ pub mod dma {
              }
  
              fn wait(self) -> (Self::Channel, Self::RX, Self::TX) {
@@ -1649,7 +1758,7 @@ index 3757de8..d2752ee 100644
              }
          }
 diff --git a/src/tests/mocks/bsp/hal/sio.rs b/src/tests/mocks/bsp/hal/sio.rs
-index a9c80d4..ab36591 100644
+index aea99ad..75fcb04 100644
 --- a/src/tests/mocks/bsp/hal/sio.rs
 +++ b/src/tests/mocks/bsp/hal/sio.rs
 @@ -3,10 +3,11 @@ use crate::frame_processing::FrameBuffer;
@@ -1674,7 +1783,7 @@ index a9c80d4..ab36591 100644
          // TODO, if the current timestamp is a recording time, advance cptv frame, otherwise use static frame.
  
          self.inner.push_back(0xae);
-@@ -219,48 +220,58 @@ pub fn copy_last_frame(frame_buffer: &mut Option<&'static mut FrameBuffer>) {
+@@ -233,48 +234,62 @@ pub fn copy_last_frame(frame_buffer: &mut Option<&'static mut FrameBuffer>) {
              let mut s = s.borrow_mut();
              let mut frame_num = s.frame_num;
              if let Some(frame) = s.last_frame.as_ref() {
@@ -1697,9 +1806,13 @@ index a9c80d4..ab36591 100644
 -                // Msec on:
 -                let msec_on = frame_num * 115;
 -                LittleEndian::write_u32(&mut header[2..6], msec_on);
-+/// Fills `frame_buffer` with `frame` as the Lepton sends it: two rows of telemetry,
-+/// then the pixels. A `misaligned` frame has a telemetry revision that doesn't match
-+/// the earlier frames, and garbage pixels.
++/// Fills `frame_buffer` with `frame` in the layout the Lepton sends: two rows of
++/// telemetry, then the pixels. `frame_num` sets the frame counter and uptime in the
++/// telemetry.
++///
++/// If `misaligned` is true, the frame is corrupted on purpose, to test how the
++/// firmware handles bad frames: its telemetry revision doesn't match earlier frames,
++/// and its pixels are garbage.
 +pub fn write_lepton_frame(
 +    frame_buffer: &mut FrameBuffer,
 +    frame: &CptvFrame,
@@ -1794,23 +1907,36 @@ index 5d1bb74..a22b6d8 100644
      }
  }
 diff --git a/src/tests/mocks/fake_shared_spi.rs b/src/tests/mocks/fake_shared_spi.rs
-index 06bb40f..19d55f1 100644
+index d3b1072..1370c82 100644
 --- a/src/tests/mocks/fake_shared_spi.rs
 +++ b/src/tests/mocks/fake_shared_spi.rs
-@@ -1057,6 +1057,21 @@ pub fn write_to_rpi(bytes: &[u8]) -> Result<(), ()> {
+@@ -1057,6 +1057,34 @@ pub fn write_to_rpi(bytes: &[u8]) -> Result<(), ()> {
      }
      Ok(())
  }
-+/// Whether the simulated tc2-agent answers a ping: it does once the Pi is on and
-+/// tc2-agent is ready.
++/// Whether the simulated tc2-agent would answer a ping right now. It does once the
++/// Pi is powered on and tc2-agent is ready, except when a test has set it to fail.
 +pub(crate) fn simulated_rpi_answers_ping() -> bool {
 +    TEST_SIM_STATE.with(|s| {
-+        let s = s.borrow();
++        let mut s = s.borrow_mut();
 +        if s.offloads_fail_on_restart_iteration
 +            .is_some_and(|r| r == s.restart_num)
 +        {
 +            // The pi fails to respond during this restart iteration for test purposes.
 +            return false;
++        }
++        if let Some(n) = s.offloads_fail_after_n_files
++            && s.files_offloaded.len() >= n
++        {
++            // The pi stops responding part way through an offload, but only during
++            // the first restart iteration where we've reached n offloaded files.
++            let restart_num = s.restart_num;
++            let failed_on = *s
++                .offloads_failed_after_n_files_on_restart_iteration
++                .get_or_insert(restart_num);
++            if failed_on == restart_num {
++                return false;
++            }
 +        }
 +        s.camera_state.pi_is_powered_on() && s.tc2_agent_state.is_ready()
 +    })
@@ -1830,22 +1956,24 @@ index d21d1f0..c617d6b 100644
 +pub mod world;
 diff --git a/src/tests/mocks/world.rs b/src/tests/mocks/world.rs
 new file mode 100644
-index 0000000..b9f8ff2
+index 0000000..bb33cb7
 --- /dev/null
 +++ b/src/tests/mocks/world.rs
-@@ -0,0 +1,112 @@
-+//! Everything outside the RP2040 that the mocked HAL talks to: the devices on the
-+//! shared I2C bus (ATtiny and RTC), the Raspberry Pi on the other end of the SPI
-+//! link, the Lepton, and the passage of time.
+@@ -0,0 +1,121 @@
++//! The "world": everything outside the RP2040 that the mocked HAL talks to. That's
++//! the devices on the shared I2C bus (ATtiny and RTC), the Raspberry Pi at the other
++//! end of the SPI link, the Lepton, and the passage of time.
 +//!
-+//! The mocks call through [`with_world`], so the same firmware build can run against
-+//! different worlds. The default, [`SimulatedWorld`], is the in-process simulation
-+//! the tests use, driven by `TEST_SIM_STATE`. The emulator (`tc2-firmware-emu`)
-+//! installs its own with [`set_world`], backed by emulated hardware and a real
-+//! tc2-agent.
++//! The mocks reach the world through [`with_world`], so the same firmware build can
++//! be run against different worlds:
 +//!
-+//! The RP2040's own peripherals (flash, DMA, PIO) stay in the mocks, so they behave
-+//! the same in every world.
++//! - [`SimulatedWorld`] (the default) is the in-process simulation the tests use,
++//!   driven by `TEST_SIM_STATE`.
++//! - The emulator (`tc2-firmware-emu`) installs its own world with [`set_world`],
++//!   backed by emulated hardware and a real tc2-agent.
++//!
++//! The RP2040's own peripherals (flash, DMA, PIO) aren't part of the world. They
++//! stay in the mocks, so they behave the same whichever world is in use.
 +
 +extern crate std;
 +use crate::frame_processing::FrameBuffer;
@@ -1856,10 +1984,11 @@ index 0000000..b9f8ff2
 +use std::cell::RefCell;
 +
 +pub trait World {
-+    /// An I2C write on the bus shared with the Pi (I2C1).
++    /// Writes `payload` to `address` on I2C1, the I2C bus shared with the Pi.
 +    fn i2c_write(&mut self, address: u8, payload: &[u8]) -> Result<(), I2cError>;
 +
-+    /// An I2C write, then a read of `response.len()` bytes, on I2C1.
++    /// Writes `request` to `address` on I2C1, then reads `response.len()` bytes
++    /// back into `response`.
 +    fn i2c_write_read(
 +        &mut self,
 +        address: u8,
@@ -1867,30 +1996,33 @@ index 0000000..b9f8ff2
 +        response: &mut [u8],
 +    ) -> Result<(), I2cError>;
 +
-+    /// Signals the Pi that a transfer is ready. True if tc2-agent acknowledged it
-+    /// within `timeout_micros`.
++    /// Pings the Pi to say a transfer is ready. Returns true if tc2-agent
++    /// acknowledged the ping within `timeout_micros`.
 +    fn ping_rpi(&mut self, timeout_micros: u32) -> bool;
 +
-+    /// Bytes the Pi clocks out of the RP2040 after a successful ping.
++    /// Sends `bytes` to the Pi, which reads them over SPI after a successful ping.
 +    fn write_to_rpi(&mut self, bytes: &[u8]);
 +
-+    /// The Pi's reply to the last transfer.
++    /// Fills `dst` with the Pi's reply to the last transfer.
 +    fn read_from_rpi(&mut self, dst: &mut [u8]);
 +
-+    /// The RP2040's microsecond timer.
++    /// The current value of the RP2040's microsecond timer.
 +    fn timer_micros(&mut self) -> u64;
 +
++    /// Waits for `micros` microseconds.
 +    fn delay_micros(&mut self, micros: u64);
 +
-+    /// Waits for the Lepton's next frame.
++    /// Waits until the Lepton has its next frame ready.
 +    fn advance_one_frame(&mut self);
 +
-+    /// Copies the current Lepton frame (telemetry and pixels) into `frame_buffer`.
++    /// Copies the Lepton's current frame (telemetry and pixels) into `frame_buffer`,
++    /// if there is one.
 +    fn copy_last_frame(&mut self, frame_buffer: &mut Option<&'static mut FrameBuffer>);
 +}
 +
-+/// The tests' simulation: devices, Pi and Lepton are all faked in `TEST_SIM_STATE`,
-+/// and time only moves forward one Lepton frame at a time.
++/// The tests' simulation. The devices, the Pi and the Lepton are all faked using
++/// `TEST_SIM_STATE`, and time only moves forward one Lepton frame at a time (delays
++/// return immediately).
 +pub struct SimulatedWorld;
 +
 +impl World for SimulatedWorld {
@@ -1935,25 +2067,29 @@ index 0000000..b9f8ff2
 +}
 +
 +std::thread_local! {
++    /// The world for this thread. Thread-local, so each test thread gets its own.
 +    static WORLD: RefCell<Box<dyn World>> = RefCell::new(Box::new(SimulatedWorld));
 +}
 +
-+/// Replaces the world for the current thread, which the firmware runs on.
++/// Replaces the current thread's world. Call it on the thread the firmware will
++/// run on.
 +pub fn set_world(world: Box<dyn World>) {
 +    WORLD.with(|w| *w.borrow_mut() = world);
 +}
 +
++/// Calls `f` with the current thread's world.
 +pub fn with_world<R>(f: impl FnOnce(&mut dyn World) -> R) -> R {
 +    WORLD.with(|w| f(w.borrow_mut().as_mut()))
 +}
 diff --git a/src/tests/mod.rs b/src/tests/mod.rs
-index fef98c4..c125c21 100644
+index fef98c4..2c6fa04 100644
 --- a/src/tests/mod.rs
 +++ b/src/tests/mod.rs
-@@ -1,7 +1,11 @@
+@@ -1,7 +1,12 @@
 -#![cfg(test)]
-+// The mocks build with the `std` feature, for the tests and for the emulator
-+// (`tc2-firmware-emu`); the tests themselves only build under `cargo test`.
++// The mocks are built whenever the `std` feature is on, because both the tests and
++// the emulator (`tc2-firmware-emu`) use them. The tests themselves are only built
++// by `cargo test`.
 +#![cfg(feature = "std")]
 +#[cfg(test)]
  mod helpers;
@@ -1965,15 +2101,15 @@ index fef98c4..c125c21 100644
  mod testing;
 -extern crate std;
 diff --git a/src/tests/test_state/test_global_state.rs b/src/tests/test_state/test_global_state.rs
-index d32918b..612299f 100644
+index 18adcdf..a9a3b8a 100644
 --- a/src/tests/test_state/test_global_state.rs
 +++ b/src/tests/test_state/test_global_state.rs
-@@ -92,6 +92,12 @@ pub struct SimState {
+@@ -101,6 +101,12 @@ pub struct SimState {
  }
  
  impl SimState {
-+    /// Resets the state of the RP2040's own peripherals that doesn't survive a
-+    /// restart of the firmware.
++    /// Resets the parts of the RP2040's simulated peripheral state that a restart of
++    /// the RP2040 would clear.
 +    pub fn reset_rp2040(&mut self) {
 +        self.rosc_drive_iterator = 0;
 +    }

@@ -135,7 +135,14 @@ pub fn set_up_comms<T>(
     let start = Guest::now()?;
 
     // Comms off while the settings change, so that it starts afresh with them.
+    // On a freshly registered device comms may be running (as a trap), and it takes a
+    // while to restart; until it has, it would act on the settings below and write to the UART.
+    let was_on = device.managementd.comms_config()?.enable;
+    let turning_off = Guest::now()?;
     device.managementd.set_comms(CommsSettings::off())?;
+    if was_on {
+        wait_for_comms_log("comms to turn off", turning_off, "Comms disabled")?;
+    }
     set_portal_trap(&device, portal)?;
     // The device keeps its [trap] when it moves to a new project, so set all of it.
     device.managementd.set_config("trap", serde_json::to_value(device_trap)?)?;

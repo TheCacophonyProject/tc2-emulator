@@ -5,11 +5,11 @@ services:
       dockerfile: docker/Dockerfile
     image: tc2-emulator
     ports:
-      - "2222:2222"  # ssh
-      - "8080:8080"  # management-interface
-      - "9000:9000"  # tc2-emu-hw control API
-      - "9100:9100"  # tc2-firmware-emu control port (scenes)
-      - "9200:9200"  # tc2-emu-uart control API
+      - "${TC2_PORT_SSH:-2222}:2222"  # ssh
+      - "${TC2_PORT_MGMT:-8080}:8080"  # management-interface
+      - "${TC2_PORT_HW:-9000}:9000"  # tc2-emu-hw control API
+      - "${TC2_PORT_FIRMWARE:-9100}:9100"  # tc2-firmware-emu control port (scenes)
+      - "${TC2_PORT_UART:-9200}:9200"  # tc2-emu-uart control API
     environment:
       TC2_API: ${TC2_API:-host.docker.internal:1080}
       TC2_GROUP: ${TC2_GROUP:-}

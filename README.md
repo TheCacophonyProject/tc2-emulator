@@ -102,6 +102,9 @@ make ssh      # ssh pi@ the guest using images/id_ed25519
 make console  # serial console; detach with ctrl-p ctrl-q
 make logs     # follow the guest's systemd journal
 make e2e      # fresh device + end-to-end tests against the API at localhost:1080
+make e2e-parallel JOBS=3  # the same tests over 3 emulators at once (~3x faster; see scripts/e2e-parallel.sh)
+make api      # (make e2e does this) start the local API if nothing answers on :1080
+make api-down # stop the API that make api started
 make down
 ```
 
@@ -125,7 +128,12 @@ on a Mac:
   keep `id_ed25519` with it).
 - Builds bind-mount the repo, which is slower than on Linux.
 - `make e2e` reaches the API and managementd at `host.docker.internal`, so the
-  local Cacophony API must be published on the Mac's port 1080.
+  local Cacophony API must be published on the Mac's port 1080. If nothing answers there,
+  `make e2e` starts one: the cacophony-web release in `guest/versions/cacophony-web.txt`,
+  checked out into `upstream/cacophony-web` and run with `npm run dev` in its `api`
+  folder (needs npm; the first start takes minutes, its log is `build/cacophony-web.log`).
+  A cacophony-web you started yourself is used as it is. Both publish the same
+  ports, so only one can run at a time.
 
 ## Guest changes made by `make image`
 
@@ -302,8 +310,9 @@ The Rust workspace in `crates/` stands in for the TC2 HAT:
   replies and status codes. A test recording goes through tc2-agent's status
   sequence, then saves `fixtures/cat-trigger.cptv` to `/var/spool/cptv` for
   thermal-uploader, with its header rewritten to the current time, this device's
-  name and id, and the `test: true` motion config tc2-firmware writes for a
-  user-requested recording. Audio recordings and preview frames aren't emulated,
+  name and id, and the `status: test` motion config tc2-firmware writes for a
+  user-requested recording (with `guest/patches/tc2-firmware/0002`; releases up to
+  0.8.5 write `test: true`). Audio recordings and preview frames aren't emulated,
   and `new_device_setup`'s Sidekick-style test recording fails with it, as it stops
   streaming when the config changes.
 
@@ -343,6 +352,13 @@ version in `guest/versions/packages.txt`, so it matches the rest of the image:
   The socket protocol is described in the patch's `src/rp2040_link.rs`. It's built
   with the tc2-firmware release its release workflow sets, whose firmware version
   `tc2-emu-rp2040` must report (`FIRMWARE_VERSION`).
+- `tc2-firmware` (`scripts/build-tc2-firmware-emu.sh`, the release tc2-agent ships): 0001
+  adds the emulator build (`tc2-firmware-emu`, on the mocked HAL). 0002 marks a user-requested
+  test recording with the motion config `status: test`, the form of its startup and shutdown
+  status recordings, which the API makes the recording's `status`. Released firmware writes
+  `test: true`, which the API drops before v1.54.2, so test recordings weren't marked as such;
+  v1.54.2 accepts both, and is what the e2e tests' local API runs (the pin in
+  `guest/versions/cacophony-web.txt`).
 - `tc2-hat-controller`, for `tc2-hat-attiny`: if GPIO16 can't be set up with a
   pull-up, set it up without one rather than reading an unopened pin, which always
   reads low and looks like a constant signal from the ATtiny. Off a real Pi,

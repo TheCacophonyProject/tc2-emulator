@@ -132,3 +132,10 @@ To upstream:
   (30.4s against 31.2s on the emulator, where the agent then retried for under a second); it
   can't do anything useful sooner. tc2-agent is `DefaultDependencies=no` for an early start, and
   tc2-hat-i2c is not, so on real hardware this should be measured before releasing.
+- `tc2-firmware/0001-test-recording-status-motion-config.patch` (also `guest/patches/tc2-firmware/0002`,
+  which the emulator build applies): a user-requested test recording's CPTV motion config is
+  `status: test`, rather than `test: true`, the same form as the startup and shutdown status
+  recordings' `status: startup|shutdown`. The API only reads a `status:` motion config (or JSON
+  with a `status` key) into the recording's `status`, so test recordings from the RP2040 weren't
+  marked as tests. Against main at 05ad003 (2026-12-14); also applies to v0.8.5. The API side, which also accepts `test: true` from firmware already released, is in
+  cacophony-web v1.54.2.

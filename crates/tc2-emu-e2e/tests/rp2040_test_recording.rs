@@ -35,9 +35,24 @@ fn rp2040_test_recording() -> anyhow::Result<()> {
         Ok((status.status == TEST_RECORDING_READY).then_some(()))
     })?;
 
-    let recording = wait_for("recording to reach the API", Duration::from_secs(120), || {
-        Ok(device.user.thermal_recordings(device.project_id, device.device_id)?.into_iter().next())
-    })?;
+    // The RP2040 marks a test recording with `status: test` as the motion config in its
+    // CPTV header (guest/patches/tc2-firmware/0002), which the API makes the recording's
+    // `status`. That tells it apart from the other recordings the device may upload
+    // meanwhile: with the device in high power mode and recording around the clock,
+    // thermal-recorder takes a status snapshot each time it restarts (as the config
+    // changes make it), which reaches the API a second or two before the RP2040's
+    // recording. Timing out here means the RP2040's test recording never arrived.
+    let is_test_recording = |recording: &serde_json::Value| {
+        recording["additionalMetadata"]["status"].as_str() == Some("test")
+    };
+    let recording =
+        wait_for("the test recording to reach the API", Duration::from_secs(120), || {
+            Ok(device
+                .user
+                .thermal_recordings(device.project_id, device.device_id)?
+                .into_iter()
+                .find(is_test_recording))
+        })?;
     println!("Recording on the API: {recording:#}");
     let recorded_at: DateTime<Utc> =
         recording["recordingDateTime"].as_str().expect("recordingDateTime").parse()?;
@@ -47,18 +62,11 @@ fn rp2040_test_recording() -> anyhow::Result<()> {
     );
 
     if real_agent {
-        // The RP2040 made it, rather than thermal-recorder.
+        // The RP2040 made it, at tc2-agent's request.
         let agent = Guest::journal_since("tc2-agent", since)?;
         assert!(
             agent.contains("Telling rp2040 to take test recording"),
             "tc2-agent didn't ask the RP2040 for the recording:\n{agent}"
-        );
-        // Not thermal-recorder, which also takes a snapshot whenever it restarts (as
-        // the config changes make it) and so can't be told apart by its log. Its
-        // recordings have a preview; the RP2040's don't.
-        assert!(
-            recording["additionalMetadata"].get("previewSecs").is_none(),
-            "thermal-recorder made the recording, not the RP2040: {recording:#}"
         );
     }
     Ok(())

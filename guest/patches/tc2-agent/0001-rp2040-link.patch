@@ -1,5 +1,5 @@
 diff --git a/src/camera_transfer_state.rs b/src/camera_transfer_state.rs
-index 09da92d..d2c1125 100644
+index 09da92d..69f0451 100644
 --- a/src/camera_transfer_state.rs
 +++ b/src/camera_transfer_state.rs
 @@ -15,6 +15,7 @@ use crate::program_rp2040::{
@@ -210,10 +210,15 @@ index 09da92d..d2c1125 100644
                      if crc == crc_from_remote {
                          if is_file_transfer_progress_message {
                              recording_state.update_offload_progress(transfer_block);
-@@ -556,6 +427,17 @@ pub fn enter_camera_transfer_loop(
+@@ -556,6 +427,22 @@ pub fn enter_camera_transfer_loop(
                                      medium_power_offloads.no_recordings_left();
                                  }
  
++                                // On a real RP2040, a wrong firmware version is fixed
++                                // below by reprogramming it over SWD. An emulated RP2040
++                                // has no SWD and can't be reprogrammed: a mismatch means
++                                // the emulator was built with the wrong firmware, so fail
++                                // with an error saying so.
 +                                if firmware_version != EXPECTED_RP2040_FIRMWARE_VERSION
 +                                    && port.is_emulated()
 +                                {
@@ -228,7 +233,7 @@ index 09da92d..d2c1125 100644
                                  if firmware_version != EXPECTED_RP2040_FIRMWARE_VERSION {
                                      exit_cleanly(&mut dbus_conn);
                                      info!(
-@@ -576,7 +458,7 @@ pub fn enter_camera_transfer_loop(
+@@ -576,7 +463,7 @@ pub fn enter_camera_transfer_loop(
                                  if offload_erase_requested() {
                                      if num_files_to_offload == 0 {
                                          exit_cleanly(&mut dbus_conn);
@@ -237,7 +242,7 @@ index 09da92d..d2c1125 100644
                                      } else if last_handshake_forced_offload {
                                          if offload_erase_tracker.forced_offload_handshake(
                                              num_files_to_offload,
-@@ -590,7 +472,7 @@ pub fn enter_camera_transfer_loop(
+@@ -590,7 +477,7 @@ pub fn enter_camera_transfer_loop(
                                                  flash without offloading them"
                                              );
                                              exit_cleanly(&mut dbus_conn);
@@ -246,7 +251,7 @@ index 09da92d..d2c1125 100644
                                          }
                                          info!(
                                              "Offloading {num_files_to_offload} file(s) \
-@@ -994,7 +876,7 @@ pub fn enter_camera_transfer_loop(
+@@ -994,7 +881,7 @@ pub fn enter_camera_transfer_loop(
                          // force transfer to fail rp2040 waits 65 ms so 70 gives us some leeway
                          info!("Forcing transfer to fail as header integrity failed");
                          sleep(Duration::from_millis(70));
@@ -255,7 +260,7 @@ index 09da92d..d2c1125 100644
                              .map_err(|e| {
                                  error!("SPI read error: {e:?}");
  
-@@ -1005,7 +887,7 @@ pub fn enter_camera_transfer_loop(
+@@ -1005,7 +892,7 @@ pub fn enter_camera_transfer_loop(
                              .unwrap();
                          continue;
                      }
@@ -264,7 +269,7 @@ index 09da92d..d2c1125 100644
                          .map_err(|e| {
                              error!("SPI read error: {e:?}");
  
-@@ -1071,7 +953,7 @@ pub fn enter_camera_transfer_loop(
+@@ -1071,7 +958,7 @@ pub fn enter_camera_transfer_loop(
                      // header length is already in num_bytes....?
                      let aligned_offset: usize = (num_bytes + 3) & !3;
  
@@ -497,7 +502,7 @@ index a56983c..b49baea 100644
                  restart_rp2040_channel_tx,
                  sig_term_clone,
 diff --git a/src/mode_config.rs b/src/mode_config.rs
-index fe35a06..fd44bd9 100644
+index fe35a06..71b09c2 100644
 --- a/src/mode_config.rs
 +++ b/src/mode_config.rs
 @@ -1,4 +1,5 @@
@@ -511,22 +516,24 @@ index fe35a06..fd44bd9 100644
      #[argh(switch)]
      pub(crate) offload_medium_power_duplicates: bool,
 +
-+    /// talk to an emulated RP2040 over this socket or device instead of SPI and GPIO
++    /// talk to an emulated RP2040 through this socket or device (e.g. a virtio-serial port) instead of over SPI and GPIO
 +    #[argh(option)]
 +    pub(crate) rp2040_link: Option<PathBuf>,
  }
 diff --git a/src/program_rp2040.rs b/src/program_rp2040.rs
-index 1763f37..26c5d25 100644
+index 1763f37..1e17aaa 100644
 --- a/src/program_rp2040.rs
 +++ b/src/program_rp2040.rs
-@@ -131,7 +131,16 @@ pub fn offload_erase_requested() -> bool {
+@@ -131,7 +131,18 @@ pub fn offload_erase_requested() -> bool {
  /// Erases the rp2040 2Gb SPI flash, removes the offload_erase file and exits.
  /// `tc2-hat-rp2040 --erase-flash` creates /etc/cacophony/program_rp2040, so the normal
  /// firmware is programmed back on when tc2-agent restarts.
 -pub fn erase_rp2040_flash_and_exit() -> ! {
 +pub fn erase_rp2040_flash_and_exit(emulated_rp2040: bool) -> ! {
 +    if emulated_rp2040 {
-+        // An emulated RP2040 has no SWD to erase over; its files were still offloaded.
++        // An emulated RP2040 has no SWD pins, so its flash can't be erased this way.
++        // Its recordings have still all been offloaded by this point, so treat the
++        // erase as done: clear the request and exit, as after a real erase.
 +        info!("Not erasing emulated RP2040 flash");
 +        if let Err(e) = fs::remove_file(OFFLOAD_ERASE_FILE) {
 +            error!("Failed to remove '{OFFLOAD_ERASE_FILE}': {e}");
@@ -537,7 +544,7 @@ index 1763f37..26c5d25 100644
      info!("All files offloaded, erasing rp2040 2Gb SPI flash");
      let result = {
          // Same as programming, the erase needs the SWD pins to itself.
-@@ -158,12 +167,19 @@ pub fn erase_rp2040_flash_and_exit() -> ! {
+@@ -158,12 +169,21 @@ pub fn erase_rp2040_flash_and_exit() -> ! {
      }
  }
  
@@ -549,7 +556,9 @@ index 1763f37..26c5d25 100644
      let program_rp2040_file = Path::new("/etc/cacophony/program_rp2040");
 -    if program_rp2040_file.exists() {
 +    if program_rp2040_file.exists() && emulated_rp2040 {
-+        // An emulated RP2040 always runs the expected firmware.
++        // An emulated RP2040 can't be programmed, and doesn't need to be: the
++        // emulator always runs the firmware version this tc2-agent expects. Remove
++        // the request so it isn't acted on again.
 +        info!("Not programming emulated RP2040");
 +        if let Err(e) = fs::remove_file(program_rp2040_file) {
 +            error!("Failed to remove 'program_rp2040' file: {e}");
@@ -561,27 +570,36 @@ index 1763f37..26c5d25 100644
              Ok(()) => match fs::remove_file(program_rp2040_file) {
 diff --git a/src/rp2040_link.rs b/src/rp2040_link.rs
 new file mode 100644
-index 0000000..0bfe5fa
+index 0000000..81b2b73
 --- /dev/null
 +++ b/src/rp2040_link.rs
-@@ -0,0 +1,367 @@
-+//! How tc2-agent reaches the RP2040: over SPI and GPIO on a TC2, or over a socket
-+//! to an emulated RP2040 (`--rp2040-link <path>`).
+@@ -0,0 +1,414 @@
++//! How tc2-agent talks to the RP2040. On a real TC2 that's over SPI and GPIO pins.
++//! With `--rp2040-link <path>`, it's over a socket or device instead, to an emulated
++//! RP2040 (the TC2 emulator's tc2-firmware-emu, reached through a virtio-serial port).
 +//!
-+//! The link is split in two, matching how it's used: the camera transfer loop
-+//! owns the [`TransferPort`], and the frame socket thread owns the
-+//! [`Rp2040Control`] used to restart or reprogram the RP2040.
++//! The link is split into two parts, because two threads use it for different
++//! things:
 +//!
-+//! The emulated link mirrors the hardware, with tc2-agent as the SPI master.
-+//! Each message is `[kind: u8][length: u32 LE][payload]`:
++//! - The camera transfer loop owns the [`TransferPort`], for receiving transfers.
++//! - The frame socket thread owns the [`Rp2040Control`], for restarting or
++//!   reprogramming the RP2040.
 +//!
-+//! - `PING` (RP2040 -> agent): the RP2040 has a transfer ready (GPIO7 rising edge).
-+//! - `ACK` (agent -> RP2040): the agent pulled GPIO7 low to acknowledge the ping.
-+//! - `READ` (agent -> RP2040): clock in `length` bytes; the payload is a u32 LE
-+//!   byte count, answered with `DATA`.
-+//! - `DATA` (RP2040 -> agent): the bytes clocked in.
-+//! - `WRITE` (agent -> RP2040): bytes clocked out.
-+//! - `RESTART` (agent -> RP2040): toggle the run pin to restart the RP2040.
++//! The emulated link mirrors the hardware: each hardware signal becomes a message,
++//! and tc2-agent is still the SPI master, so it starts every read and write. Each
++//! message is `[kind: u8][length: u32 LE][payload]`, and is one of:
++//!
++//! - `PING` (RP2040 -> agent): the RP2040 has a transfer ready. On hardware, this is
++//!   a rising edge on GPIO7.
++//! - `ACK` (agent -> RP2040): tc2-agent acknowledges the ping. On hardware, it
++//!   briefly drives GPIO7 low.
++//! - `READ` (agent -> RP2040): tc2-agent clocks bytes in from the RP2040. The
++//!   payload is the number of bytes (u32 LE), and the RP2040 answers with `DATA`.
++//! - `DATA` (RP2040 -> agent): the bytes for a `READ`.
++//! - `WRITE` (agent -> RP2040): tc2-agent clocks bytes out to the RP2040 (its reply
++//!   to a transfer).
++//! - `RESTART` (agent -> RP2040): restart the RP2040. On hardware, this is toggling
++//!   its run pin.
 +
 +use crate::camera_transfer_state::free_gpio7;
 +use crate::program_rp2040::program_rp2040;
@@ -604,10 +622,12 @@ index 0000000..0bfe5fa
 +const WRITE: u8 = 5;
 +const RESTART: u8 = 6;
 +
-+/// How long the emulated RP2040 has to answer a read.
++/// How long the emulated RP2040 has to answer a `READ` with `DATA`.
 +const READ_TIMEOUT: Duration = Duration::from_secs(5);
 +
-+/// Opens the link to the RP2040; `emulated` is the `--rp2040-link` path, if given.
++/// Opens the link to the RP2040. `emulated` is the `--rp2040-link` path: if it's
++/// given, the link is to an emulated RP2040 at that path; otherwise it's the real
++/// SPI bus and GPIO pins. Exits the process if the link can't be opened.
 +pub fn open(emulated: Option<&Path>, spi_speed_mhz: u32) -> (TransferPort, Rp2040Control) {
 +    match emulated {
 +        Some(path) => {
@@ -637,8 +657,12 @@ index 0000000..0bfe5fa
 +    }
 +}
 +
++/// The part of the link used for transfers: waiting for the RP2040's ping, then
++/// reading the transfer and writing the reply.
 +pub enum TransferPort {
-+    /// `ping_pin` is only `None` while it's briefly an output to acknowledge a ping.
++    /// The real SPI bus, with GPIO7 as the ping line. `ping_pin` is `None` only for
++    /// the moment during [`TransferPort::wait_for_transfer`] when GPIO7 is switched
++    /// to an output to acknowledge a ping.
 +    Hardware {
 +        spi: Spi,
 +        gpio: Gpio,
@@ -695,12 +719,15 @@ index 0000000..0bfe5fa
 +        TransferPort::Hardware { spi, gpio, ping_pin }
 +    }
 +
++    /// Whether this is a link to an emulated RP2040, which can't be programmed or
++    /// erased over SWD.
 +    pub fn is_emulated(&self) -> bool {
 +        matches!(self, TransferPort::Emulated(_))
 +    }
 +
-+    /// Waits up to `timeout` for the RP2040 to signal that it has a transfer
-+    /// ready, acknowledging it if so.
++    /// Waits up to `timeout` for the RP2040 to ping that it has a transfer ready.
++    /// If it does, acknowledges the ping and returns true; the caller should then
++    /// read the transfer. Returns false on timeout.
 +    pub fn wait_for_transfer(&mut self, timeout: Duration) -> bool {
 +        match self {
 +            TransferPort::Hardware { gpio, ping_pin, .. } => {
@@ -709,7 +736,9 @@ index 0000000..0bfe5fa
 +                if !matches!(poll_result, Ok(Some(_))) {
 +                    return false;
 +                }
-+                // Briefly drive the ping pin low to acknowledge, then listen again.
++                // Acknowledge the ping by briefly switching GPIO7 to an output and
++                // driving it low, then switch it back to an input, ready for the next
++                // ping.
 +                drop(ping_pin.take());
 +                let output_pin = match gpio.get(7) {
 +                    Ok(pin) => pin.into_output_low(),
@@ -732,6 +761,7 @@ index 0000000..0bfe5fa
 +        }
 +    }
 +
++    /// Reads (clocks in) exactly `buf.len()` bytes of the transfer from the RP2040.
 +    pub fn read(&mut self, buf: &mut [u8]) -> io::Result<()> {
 +        match self {
 +            TransferPort::Hardware { spi, .. } => {
@@ -741,6 +771,7 @@ index 0000000..0bfe5fa
 +        }
 +    }
 +
++    /// Writes (clocks out) `buf` to the RP2040, as the reply to a transfer.
 +    pub fn write(&mut self, buf: &[u8]) -> io::Result<()> {
 +        match self {
 +            TransferPort::Hardware { spi, .. } => {
@@ -751,15 +782,17 @@ index 0000000..0bfe5fa
 +    }
 +}
 +
-+/// When the ping pin is being set up, which decides how setting its interrupt is retried.
++/// Why the ping pin is being set up. This decides how many times setting its
++/// interrupt is retried, and how.
 +enum PingPinSetup {
-+    /// At startup, freeing GPIO7 between attempts.
++    /// At startup: up to 10 attempts, freeing GPIO7 between them.
 +    First,
-+    /// After acknowledging a ping.
++    /// After acknowledging a ping: up to 100 attempts.
 +    AfterPing,
 +}
 +
-+/// Gets GPIO7 as an input that interrupts on the RP2040's ping.
++/// Sets up GPIO7 as an input with an interrupt on its rising edge, which is how the
++/// RP2040 pings. Exits the process if that fails.
 +fn get_ping_pin(gpio: &Gpio, setup: PingPinSetup) -> InputPin {
 +    let mut pin = match gpio.get(7) {
 +        Ok(pin) => pin.into_input(),
@@ -803,12 +836,16 @@ index 0000000..0bfe5fa
 +    pin
 +}
 +
++/// The part of the link used to control the RP2040 itself: restarting and
++/// reprogramming it.
 +pub enum Rp2040Control {
++    /// The real RP2040, restarted through its run pin (GPIO23).
 +    Hardware { run_pin: OutputPin },
 +    Emulated(SocketLink),
 +}
 +
 +impl Rp2040Control {
++    /// Restarts the RP2040. On hardware, this holds the run pin low for a second.
 +    pub fn restart(&mut self) {
 +        info!("Restarting rp2040");
 +        match self {
@@ -829,6 +866,8 @@ index 0000000..0bfe5fa
 +        }
 +    }
 +
++    /// Programs the RP2040 with the firmware this tc2-agent expects. Always fails for
++    /// an emulated RP2040, which has no SWD to program it over.
 +    pub fn program(&mut self) -> io::Result<()> {
 +        match self {
 +            Rp2040Control::Hardware { .. } => program_rp2040(),
@@ -837,10 +876,14 @@ index 0000000..0bfe5fa
 +    }
 +}
 +
-+/// The emulated link. Clones share the connection: the transfer loop receives
-+/// from it, and both halves send to it.
++/// The connection to an emulated RP2040. It's cloned so that the [`TransferPort`]
++/// and the [`Rp2040Control`] can each hold one, and all clones share the same
++/// connection. Both send messages on it, but only the transfer loop (through the
++/// `TransferPort`) receives them.
 +#[derive(Clone)]
 +pub struct SocketLink {
++    /// Messages from the RP2040, passed on by the reader thread. A read error is
++    /// passed on too, and is the last message.
 +    messages: Arc<Mutex<Receiver<io::Result<(u8, Vec<u8>)>>>>,
 +    writer: Arc<Mutex<File>>,
 +}
@@ -850,7 +893,9 @@ index 0000000..0bfe5fa
 +        let file = OpenOptions::new().read(true).write(true).open(path)?;
 +        let mut reader = file.try_clone()?;
 +        let (tx, rx) = channel();
-+        // Read on a separate thread so waiting for a ping can time out.
++        // Read messages on a separate thread and pass them on through a channel.
++        // Reading the file directly would block with no timeout, and waiting for a
++        // ping must be able to time out.
 +        thread::Builder::new().name("rp2040-link".to_string()).spawn(move || {
 +            loop {
 +                let message = read_message(&mut reader);
@@ -871,6 +916,8 @@ index 0000000..0bfe5fa
 +        self.writer.lock().unwrap().write_all(&message)
 +    }
 +
++    /// Waits up to `timeout` for the next message from the RP2040. Returns `None`
++    /// on timeout, and an error if the link has failed or closed.
 +    fn receive(&self, timeout: Duration) -> io::Result<Option<(u8, Vec<u8>)>> {
 +        match self.messages.lock().unwrap().recv_timeout(timeout) {
 +            Ok(message) => message.map(Some),
@@ -881,8 +928,12 @@ index 0000000..0bfe5fa
 +        }
 +    }
 +
-+    /// Either side can restart independently, leaving stale messages behind, so
-+    /// anything other than a ping is skipped.
++    /// Waits up to `timeout` for a `PING`, and acknowledges it. Returns false on
++    /// timeout.
++    ///
++    /// Any other message is skipped. tc2-agent and the emulated RP2040 can each
++    /// restart without the other, which can leave stale messages from an earlier
++    /// transfer in the queue.
 +    fn wait_for_ping(&self, timeout: Duration) -> io::Result<bool> {
 +        let deadline = Instant::now() + timeout;
 +        loop {
@@ -898,6 +949,10 @@ index 0000000..0bfe5fa
 +        }
 +    }
 +
++    /// Sends a `READ` for `buf.len()` bytes, and fills `buf` from the `DATA` reply.
++    /// Stale messages other than `DATA` are skipped. The emulated RP2040 always
++    /// answers a `READ` (with zeros if there's no transfer), so no reply within
++    /// [`READ_TIMEOUT`] is an error.
 +    fn read(&self, buf: &mut [u8]) -> io::Result<()> {
 +        self.send(READ, &(buf.len() as u32).to_le_bytes())?;
 +        loop {
@@ -924,6 +979,7 @@ index 0000000..0bfe5fa
 +    }
 +}
 +
++/// Reads one `[kind][length][payload]` message.
 +fn read_message(reader: &mut File) -> io::Result<(u8, Vec<u8>)> {
 +    let mut header = [0u8; 5];
 +    reader.read_exact(&mut header)?;
