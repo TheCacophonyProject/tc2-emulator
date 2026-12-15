@@ -1,0 +1,9 @@
+[package]
+name = "tc2-emu-logs"
+description = "Carries the emulated RP2040's log output to the guest, where tc2-rp2040-logs puts it in the journal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }

@@ -277,6 +277,40 @@ printf '[Service]\nEnvironment=TC2_AT_ESL_MINUTE_SECONDS=20\n' > /etc/systemd/sy
 # temperature and humidity reports (device_health) needn't wait a minute for each reading.
 mkdir -p /etc/systemd/system/tc2-hat-temp.service.d
 printf '[Service]\nExecStart=\nExecStart=/usr/bin/tc2-hat-temp --sample-rate 5\n' > /etc/systemd/system/tc2-hat-temp.service.d/tc2-emu-sample-rate.conf
+# The RP2040's log, which a camera reads over SWD with openocd (tc2-rp2040-logs; there is no SWD
+# here, so it failed in a loop). The emulated firmware's log comes over a virtio-serial port
+# from tc2-emu-logs (docker/entrypoint.sh) with the priority of each line in front, as
+# tc2-rp2040-logs prints them, so `journalctl -u tc2-rp2040-logs -p warning` works as on a camera.
+mkdir -p /etc/systemd/system/tc2-rp2040-logs.service.d
+cat > /etc/systemd/system/tc2-rp2040-logs.service.d/tc2-emu.conf <<'EOF'
+[Unit]
+BindsTo=dev-virtio\x2dports-org.cacophony.tc2\x2demu.rp2040\x2dlog.device
+After=dev-virtio\x2dports-org.cacophony.tc2\x2demu.rp2040\x2dlog.device
+
+[Service]
+ExecStart=
+ExecStart=/bin/cat /dev/virtio-ports/org.cacophony.tc2-emu.rp2040-log
+Restart=always
+RestartSec=1
+EOF
+# Programming the RP2040 (tc2-agent does it when the RP2040 never connects, with tc2-hat-rp2040,
+# which runs openocd over SWD) has no SWD here. This stands in for openocd: it takes a couple of
+# seconds, as programming gets a hung chip running again it unfreezes the emulated one
+# (tc2-emu-hw's control API, on the host side of the guest's network), and succeeds. The rest of
+# the programmer is the real one (guest/patches/tc2-agent/0001 lets the agent run it).
+cat > /usr/local/bin/openocd <<'EOF'
+#!/bin/sh
+case "$*" in
+    *--version*) echo "Open On-Chip Debugger 0.12.0 (tc2-emulator stand-in)"; exit 0 ;;
+esac
+echo "tc2-emulator stand-in for openocd: $*"
+sleep 2
+curl -s -m 10 -X PUT -H 'Content-Type: application/json' -d '{"frozen":false}' \
+    http://192.168.1.1:9000/rp2040/freeze >/dev/null || true
+echo "** Programming Finished **"
+echo "** Verified OK **"
+EOF
+chmod +x /usr/local/bin/openocd
 # The trap's UART is QEMU's pci-serial (docker/entrypoint.sh). Raspberry Pi OS's 99-com.rules
 # links serial0 from the device tree's aliases, which QEMU's virt machine doesn't have, so
 # it links every ttyS* as serial0 and the last one wins. This one takes priority.

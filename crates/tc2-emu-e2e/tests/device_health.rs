@@ -8,6 +8,10 @@
 //! discards events more than 10 minutes in the future. What is checked is that the reporting
 //! service noticed, and that event-reporter took the event.
 //!
+//! The RP2040's own log is read here too: on a camera tc2-rp2040-logs reads it over SWD into the
+//! journal (the emulator's is the firmware's own log, carried by tc2-emu-logs; see the README), where a fault in the firmware
+//! would show.
+//!
 //! Needs a freshly started emulator and the Cacophony API; run with `make e2e`.
 
 mod common;
@@ -40,8 +44,14 @@ fn a_failed_service_is_reported() -> anyhow::Result<()> {
     let unit = test_name("failing").replace('_', "-");
     let since = Guest::now()?;
 
-    // Not run with `--wait`: systemd-run returns once it has started the unit.
-    Guest::run(&format!("sudo systemd-run --unit={unit} sh -c 'echo {unit} is going wrong; exit 1'"))?;
+    // Not run with `--wait`: systemd-run returns once it has started the unit. It logs and runs
+    // a while before it fails, as a service does. One that fails at once, with nothing of its
+    // own in the journal yet when service-watcher asks for its logs, makes service-watcher
+    // exit ("unexpected end of JSON input": getLogs parses an empty journalctl output), and the
+    // failure is never reported, as it only looks at changes after it restarts.
+    Guest::run(&format!(
+        "sudo systemd-run --unit={unit} sh -c 'echo {unit} is going wrong; sleep 5; exit 1'"
+    ))?;
     let result = (|| {
         wait_for_journal(
             "service-watcher to see the failure",
@@ -127,5 +137,33 @@ fn readings_outside_the_limits_are_reported() -> anyhow::Result<()> {
         )?;
         wait_for_event(kind, since)?;
     }
+    Ok(())
+}
+
+/// The RP2040's log is in the journal under tc2-rp2040-logs, with the priority of each line, as
+/// on a camera. tc2-agent restarts the RP2040 whenever it starts, and the firmware logs that.
+#[test]
+#[ignore = "needs a running emulator and API; run with `make e2e`"]
+fn the_rp2040s_log_reaches_the_journal() -> anyhow::Result<()> {
+    let _device = TestDevice::set_up()?;
+    let since = Guest::now()?;
+
+    Guest::run("sudo systemctl restart tc2-agent")?;
+    wait_for_journal(
+        "the firmware to log its restart",
+        "tc2-rp2040-logs",
+        since,
+        "Restarted by tc2-agent",
+        Duration::from_secs(60),
+    )?;
+    // It's an information line, so it's there at that priority and not among the warnings.
+    let at = |priority: &str| {
+        Guest::run(&format!(
+            "journalctl -q -o cat -u tc2-rp2040-logs -p {priority} --since @{}",
+            since.timestamp()
+        ))
+    };
+    assert!(at("info")?.contains("Restarted by tc2-agent"));
+    assert!(!at("warning")?.contains("Restarted by tc2-agent"), "logged as a warning");
     Ok(())
 }

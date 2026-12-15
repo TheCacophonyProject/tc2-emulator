@@ -13,6 +13,10 @@
 //!   removed and restored the power to the device. Without it, an RP2040 that has put
 //!   itself to sleep (the firmware does that for an audio only device, even with the Pi on)
 //!   can't be reached until the alarm.
+//! - `PUT /rp2040/freeze` with `{"frozen": true}`: the emulated RP2040 (tc2-firmware-emu, a
+//!   process in this container) stops answering, as a hung chip does, until `{"frozen": false}`
+//!   or the guest reprograms it (the guest's stand-in `openocd` unfreezes it, as programming
+//!   a real chip gets it going again).
 
 use crate::hat::{Hat, State};
 use crate::{aht20, attiny};
@@ -36,6 +40,7 @@ pub fn router(hat: SharedHat) -> Router {
         .route("/rtc/time", put(put_rtc_time))
         .route("/time-warp", put(put_time_warp))
         .route("/rp2040/wake", put(put_rp2040_wake))
+        .route("/rp2040/freeze", put(put_rp2040_freeze))
         .with_state(hat)
 }
 
@@ -53,6 +58,7 @@ device's management interface is on <a href="http://localhost:8080">port 8080</a
 <li><code>PUT /rtc/time</code>: <code>{"time": "2027-01-01T09:00:00Z"}</code></li>
 <li><code>PUT /time-warp</code>: <code>{"enabled": true}</code>, to skip the time the Pi and RP2040 are both off</li>
 <li><code>PUT /rp2040/wake</code>: restore the RP2040's power before its alarm</li>
+<li><code>PUT /rp2040/freeze</code>: <code>{"frozen": true}</code> hangs the RP2040 until <code>false</code> (or the guest reprograms it)</li>
 </ul>
 </body>
 "#;
@@ -114,4 +120,41 @@ async fn put_time_warp(Shared(hat): Shared<SharedHat>, Json(body): Json<TimeWarp
     let mut hat = hat.lock().unwrap();
     hat.time_warp = body.enabled;
     Json(hat.state())
+}
+
+#[derive(Deserialize)]
+struct Freeze {
+    frozen: bool,
+}
+
+/// The emulated RP2040's process, `tc2-firmware-emu`, which runs beside this one.
+fn firmware_pids() -> Vec<i32> {
+    let Ok(procs) = std::fs::read_dir("/proc") else { return Vec::new() };
+    procs
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|pid| {
+            // The first argument of the command line; a process name is cut to 15 characters.
+            std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|cmdline| {
+                let arg0 = cmdline.split(|b| *b == 0).next().unwrap_or_default();
+                arg0.rsplit(|b| *b == b'/').next() == Some(b"tc2-firmware-emu".as_slice())
+            })
+        })
+        .collect()
+}
+
+async fn put_rp2040_freeze(Json(freeze): Json<Freeze>) -> Result<Json<serde_json::Value>, String> {
+    let pids = firmware_pids();
+    if pids.is_empty() {
+        return Err("no tc2-firmware-emu process".into());
+    }
+    let signal = if freeze.frozen { libc::SIGSTOP } else { libc::SIGCONT };
+    for pid in pids {
+        // SAFETY: kill(2) with a pid and a signal number touches no memory.
+        if unsafe { libc::kill(pid, signal) } != 0 {
+            return Err(format!("kill {pid}: {}", std::io::Error::last_os_error()));
+        }
+    }
+    log::info!("RP2040 {}", if freeze.frozen { "frozen" } else { "released" });
+    Ok(Json(serde_json::json!({ "frozen": freeze.frozen })))
 }

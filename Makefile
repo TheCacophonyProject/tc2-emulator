@@ -45,7 +45,7 @@ $(IMAGES)/tc2-real.img: $(SRC_IMG) $(IMAGES)/real_ed25519 real-device.conf scrip
 # while the emulator is running them; it runs in Docker too, since macOS's
 # install lacks -D and -t.
 GUEST_BINS := tc2-emu-i2c tc2-emu-dns
-HOST_BINS  := tc2-emu-hw tc2-emu-uart
+HOST_BINS  := tc2-emu-hw tc2-emu-uart tc2-emu-logs
 GUEST_TARGET := aarch64-unknown-linux-musl
 HOST_TARGET   = $(shell docker info --format '{{.Architecture}}')-unknown-linux-musl
 DOCKER_RUN := docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src
@@ -79,7 +79,7 @@ stubs: build/guest/tc2-agent build/guest/tc2-rp2040-logs build/guest/tc2-tzlooku
 # One build makes all three binaries; tc2-rp2040-logs is only used by the real-device image (the
 # emulated RP2040 has no SWD for it to read logs over). tc2-tzlookup is the timezone lookup
 # tc2-agent runs, needed by the real image as well as the emulator.
-build/guest/tc2-agent build/guest/tc2-rp2040-logs build/guest/tc2-tzlookup: scripts/build-tc2-agent.sh guest/versions/packages.txt | stubs-builder
+build/guest/tc2-agent build/guest/tc2-rp2040-logs build/guest/tc2-tzlookup: scripts/build-tc2-agent.sh guest/versions/packages.txt $(wildcard guest/patches/tc2-agent/*.patch) | stubs-builder
 	docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -e HOME=/tmp \
 		-e CARGO_HOME=/src/target/docker/cargo-home \
 		tc2-emu-stubs-builder /src/scripts/build-tc2-agent.sh /src/target/docker/tc2-agent-bin /src/target/docker/tc2-rp2040-logs-bin /src/target/docker/tc2-tzlookup-bin
@@ -161,7 +161,7 @@ E2E_HOST := http://host.docker.internal
 # The emulated RTC starts at this time of day (UTC; 00:00 is midday in NZ), so the
 # results don't depend on when the tests run.
 E2E_START_TIME ?= 00:00
-E2E_TESTS := new_device_setup rp2040_test_recording config_sync trap simple_output json_out at_esl power_mode classify scenes medium_power device_health thermal_uploader power_cycle
+E2E_TESTS := new_device_setup rp2040_test_recording config_sync trap simple_output json_out at_esl power_mode classify scenes medium_power device_health thermal_uploader rp2040_hang power_cycle
 # cacophony-config-sync waits only 100ms after config changes, rather than 10s.
 # ssh, which the tests use to run commands in the guest, needs the user the container
 # runs as (the host user's id) to be in /etc/passwd.
@@ -190,7 +190,7 @@ e2e: build stubs api
 # Slowest first (from a run: trap 363s, at_esl 250s, power_cycle 199s, medium_power 110s,
 # classify 105s), so the short ones fill the gaps at the end. new_device_setup is claimed
 # first by worker 0 whatever its place here.
-E2E_SLOWEST_FIRST := trap at_esl power_cycle device_health medium_power classify thermal_uploader simple_output config_sync scenes rp2040_test_recording new_device_setup power_mode json_out
+E2E_SLOWEST_FIRST := trap at_esl power_cycle rp2040_hang device_health medium_power classify thermal_uploader simple_output config_sync scenes rp2040_test_recording new_device_setup power_mode json_out
 # The same tests over JOBS emulators at once (default 3); see scripts/e2e-parallel.sh.
 JOBS ?= 3
 e2e-parallel: build stubs api

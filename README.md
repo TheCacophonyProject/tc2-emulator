@@ -171,6 +171,12 @@ See `scripts/guest-setup.sh`. In short:
   port, into `/state/journal.log` (the `tc2-state` volume). It's reset when the
   container starts and covers each guest boot from the start, so it works without
   SSH and keeps logs from a guest that hung or rebooted.
+- The RP2040's log is in the guest's journal as `tc2-rp2040-logs`, as on a camera, where it
+  is read over SWD and RTT (`journalctl -u tc2-rp2040-logs -p warning`). The emulated
+  firmware logs to its stderr; `tc2-emu-logs` (host side, in the container) passes that on to
+  the container's output, and over a virtio-serial port to the guest, with each line's level
+  as a syslog priority. It holds lines in memory (16 MiB) while the guest isn't reading, so the
+  firmware never waits for it. The unit's `ExecStart` is a `cat` of that port.
 
 ## An image for a real device
 

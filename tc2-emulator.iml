@@ -11,6 +11,7 @@
       <sourceFolder url="file://$MODULE_DIR$/crates/tc2-emu-proto/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/tc2-emu-dns/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/tc2-emu-uart/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/tc2-emu-logs/src" isTestSource="false" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
     </content>
     <orderEntry type="sourceFolder" forTests="false" />

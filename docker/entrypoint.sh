@@ -59,9 +59,13 @@ socat TCP-LISTEN:1080,bind=127.0.0.1,fork,reuseaddr "TCP:${TC2_API:-host.docker.
 # The RP2040 for the real tc2-agent: tc2-firmware on its mocked HAL, on the same I2C
 # bus as the guest (tc2-emu-hw's RP2040 socket), its Lepton holding a fixture's frame.
 [[ -x $EMU/host/tc2-firmware-emu ]] || { echo "missing $EMU/host/tc2-firmware-emu - run 'make stubs'" >&2; exit 1; }
+# Its log (what the real RP2040 sends over RTT for tc2-rp2040-logs) goes to the guest's
+# journal through tc2-emu-logs and a virtio-serial port, and to this container's output.
+[[ -x $EMU/host/tc2-emu-logs ]] || { echo "missing $EMU/host/tc2-emu-logs - run 'make stubs'" >&2; exit 1; }
 "$EMU/host/tc2-firmware-emu" --hw-socket "$STATE/hw-rp2040.sock" \
     --link "$STATE/rp2040.sock" --cptv "$EMU/guest/fixtures/cat-trigger.cptv" \
-    --scenes "$EMU/guest/fixtures" --control 0.0.0.0:9100 &
+    --scenes "$EMU/guest/fixtures" --control 0.0.0.0:9100 2>&1 \
+    | "$EMU/host/tc2-emu-logs" --socket "$STATE/rp2040-log.sock" &
 
 # A peripheral on the HAT's UART (docs/uart-emulator.md): a 16550 on PCI, which the guest
 # links /dev/serial0 to, with real termios for tc2-hat-comms to set the baud rate on.
@@ -86,6 +90,8 @@ exec qemu-system-aarch64 \
     -device virtserialport,chardev=hw,name=org.cacophony.tc2-emu.hw \
     -chardev socket,id=rp2040,path="$STATE/rp2040.sock",server=on,wait=off \
     -device virtserialport,chardev=rp2040,name=org.cacophony.tc2-emu.rp2040 \
+    -chardev socket,id=rp2040log,path="$STATE/rp2040-log.sock",server=on,wait=off \
+    -device virtserialport,chardev=rp2040log,name=org.cacophony.tc2-emu.rp2040-log \
     -chardev file,id=journal,path="$STATE/journal.log" \
     -device virtserialport,chardev=journal,name=org.cacophony.tc2-emu.journal \
     "${UART[@]}" \

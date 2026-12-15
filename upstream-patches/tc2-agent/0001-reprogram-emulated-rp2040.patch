@@ -1,0 +1,67 @@
+From: tc2-emulator
+Subject: [PATCH] Reprogram an emulated RP2040 as a real one, and wait less for one
+
+When the RP2040 never connects (20 attempts of 10 seconds), tc2-agent reprograms it with
+tc2-hat-rp2040 and exits cleanly, or only restarts if it did within the hour. For an emulated
+RP2040 `Rp2040Control::program()` returned an error instead, so the agent exited with status 1:
+systemd then reported the unit as failed, and no `programmingRP2040` event was made. Run the
+same `program_rp2040()` as for hardware; an emulator that wants it to work provides the
+programmer's `openocd` (the TC2 emulator's guest has a stand-in that succeeds and releases a
+frozen emulated RP2040).
+
+An emulated RP2040 connects within a few seconds or not at all, so its attempts are 2 seconds,
+not 10: a test of a hung one waits 40 seconds, not 200.
+
+Against v0.14.0.
+---
+diff --git a/src/frame_socket_server.rs b/src/frame_socket_server.rs
+index 1123bc9..ed3f114 100644
+--- a/src/frame_socket_server.rs
++++ b/src/frame_socket_server.rs
+@@ -692,7 +692,10 @@ fn handle_payload_from_frame_acquire_thread(
+             if recording_state.recording_mode() == RecordingMode::Thermal {
+                 const NUM_ATTEMPTS_BEFORE_RESTART_OR_REPROGRAM: usize = 20;
+                 *ms_elapsed += *recv_timeout_ms;
+-                if *ms_elapsed > 10_000 {
++                // An emulated RP2040 either connects within a few seconds or never will, so
++                // its attempts are shorter, and a test of the restart or reprogram is quick.
++                let attempt_ms = if rp2040_control.is_emulated() { 2_000 } else { 10_000 };
++                if *ms_elapsed > attempt_ms {
+                     *ms_elapsed = 0;
+                     *reconnects += 1;
+                     if *reconnects == NUM_ATTEMPTS_BEFORE_RESTART_OR_REPROGRAM {
+diff --git a/src/rp2040_interface.rs b/src/rp2040_interface.rs
+index 114f397..5440730 100644
+--- a/src/rp2040_interface.rs
++++ b/src/rp2040_interface.rs
+@@ -274,6 +274,11 @@ pub enum Rp2040Control {
+ }
+ 
+ impl Rp2040Control {
++    /// Whether this is the link to an emulated RP2040.
++    pub fn is_emulated(&self) -> bool {
++        matches!(self, Rp2040Control::Emulated(_))
++    }
++
+     /// Restarts the RP2040. On hardware, this holds the run pin low for a second.
+     pub fn restart(&mut self) {
+         info!("Restarting rp2040");
+@@ -295,13 +300,12 @@ impl Rp2040Control {
+         }
+     }
+ 
+-    /// Programs the RP2040 with the firmware this tc2-agent expects. Always fails for
+-    /// an emulated RP2040, which has no SWD to program it over.
++    /// Programs the RP2040 with the firmware this tc2-agent expects, by running
++    /// `tc2-hat-rp2040`. An emulated RP2040 has no SWD, so there it's up to the emulator to
++    /// provide the programmer's `openocd` (or `tc2-hat-rp2040`), so that a hung RP2040 is
++    /// reprogrammed here as it is on a camera, rather than the agent failing.
+     pub fn program(&mut self) -> io::Result<()> {
+-        match self {
+-            Rp2040Control::Hardware { .. } => program_rp2040(),
+-            Rp2040Control::Emulated(_) => Err(io::Error::other("can't program an emulated RP2040")),
+-        }
++        program_rp2040()
+     }
+ }
+ 

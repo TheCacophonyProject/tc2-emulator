@@ -112,6 +112,18 @@ impl Hardware {
         Ok(())
     }
 
+    /// Freezes the emulated RP2040 so that it stops answering, as a hung chip does, or lets it
+    /// go. Reprogramming it from the guest (as tc2-agent does when it never connects) releases
+    /// it too.
+    pub fn freeze_rp2040(frozen: bool) -> anyhow::Result<()> {
+        send_json::<Value>(
+            Client::new()
+                .put(format!("{}/rp2040/freeze", hardware_url()))
+                .json(&json!({ "frozen": frozen })),
+        )?;
+        Ok(())
+    }
+
     /// The RTC's time.
     pub fn rtc_now() -> anyhow::Result<DateTime<Utc>> {
         Ok(Self::state()?.rtc.time)

@@ -17,6 +17,12 @@ trap 'rm -rf "$SRC"' EXIT
 
 git clone -q --depth 1 --branch "v$VERSION" https://github.com/TheCacophonyProject/tc2-agent "$SRC"
 
+# The emulator's patches to the release (see upstream-patches/README.md).
+for patch in /src/guest/patches/tc2-agent/*.patch; do
+    [[ -e $patch ]] || continue
+    git -C "$SRC" apply "$patch"
+done
+
 # The tc2-firmware release whose firmware this release expects, as its release
 # workflow sets it. The emulated RP2040 must report the same firmware version.
 RP2040_FIRMWARE_RELEASE=$(sed -n 's/^ *RP2040_FIRMWARE_VERSION: *\([0-9.]*\)$/\1/p' "$SRC/.github/workflows/release.yaml")

@@ -13,7 +13,7 @@ that has it.
 How the emulator builds (`scripts/build-*.sh`): each component is cloned at its pinned version and its
 `guest/patches/<component>/*.patch` are applied in filename order. managementd gets go-config at the pinned cacophony-config
 version (`go mod edit -require`; it needs v1.37.0 for the trap section). cacophony-config-sync is the package's binary. tc2-hat-controller and tc2-agent
-get only their own patches. event-reporter has none left (v3.15.0).
+get only their own patches. event-reporter has none in the emulator (v3.15.0); see `event-reporter/0001` below.
 
 To upstream:
 - Within a component, in numeric order.
@@ -29,6 +29,14 @@ To upstream:
 
 ## Patches
 
+- `event-reporter/0001-service-watcher-empty-journal.patch`: service-watcher exited with
+  `[FATAL] unexpected end of JSON input` when `journalctl -u <unit> --output=json` printed nothing
+  (a unit that fails before journald has a message from it), and so missed that failure and, being
+  restarted, never saw it again. `getLogs` now skips blank lines (`parseLogs`, with tests), and a
+  failure to get a unit's logs is logged and the `systemError` event is sent without them rather
+  than ending the service. Against v3.15.0 (the emulator's pin; checked there only with `go test`,
+  not built into the image). Found by `device_health::a_failed_service_is_reported` on a loaded
+  guest: its unit now logs and runs 5s before failing so as not to hit it.
 - `tc2-hat-controller/0001-trap-settings-from-portal.patch`: every tc2-hat-comms output
   (trap-control, simple, at-esl) reads how to act on classifications from `[trap]`
   (species, default state, durations), which act while `[comms] enable` is on; `[comms]`
