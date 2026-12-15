@@ -137,7 +137,7 @@ index 193f817..916b3b3 100644
  		ProtectSpecies:       trap.ProtectSpecies,
  		ProtectDuration:      trap.ProtectDuration,
 diff --git a/api/legacytrap_test.go b/api/legacytrap_test.go
-index 9af5c80..5a0b26a 100644
+index 9af5c80..a317874 100644
 --- a/api/legacytrap_test.go
 +++ b/api/legacytrap_test.go
 @@ -12,6 +12,7 @@ import (
@@ -189,6 +189,17 @@ index 9af5c80..5a0b26a 100644
  		{
  			name:      "only trap settings",
  			newConfig: `{"comms": {"trap-enabled-by-default": true}}`,
+@@ -31,8 +61,8 @@ func TestMoveLegacyTrapSettings(t *testing.T) {
+ 		},
+ 		{
+ 			name:      "the trap section wins",
+-			newConfig: `{"comms": {"trap-duration": "2m"}, "trap": {"trap-duration": "3m", "enabled": true}}`,
+-			want:      `{"trap": {"trap-duration": "3m", "enabled": true}}`,
++			newConfig: `{"comms": {"trap-duration": "2m"}, "trap": {"trap-duration": "3m", "default-state": "safe"}}`,
++			want:      `{"trap": {"trap-duration": "3m", "default-state": "safe"}}`,
+ 		},
+ 		{
+ 			name:      "only null trap durations",
 @@ -63,7 +93,7 @@ func TestMoveLegacyTrapSettings(t *testing.T) {
  			if err := json.Unmarshal([]byte(test.want), &want); err != nil {
  				t.Fatal(err)

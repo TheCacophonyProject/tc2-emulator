@@ -1,38 +1,16 @@
 diff --git a/internal/tc2-hat-comms/at-esl.go b/internal/tc2-hat-comms/at-esl.go
-index d624d6b..369f6ed 100644
+index d624d6b..d5c854d 100644
 --- a/internal/tc2-hat-comms/at-esl.go
 +++ b/internal/tc2-hat-comms/at-esl.go
-@@ -36,6 +36,9 @@ var (
- type ATESLMessenger struct {
- 	BaudRate    int
- 	TrapSpecies map[string]int32
-+	// TrapEnabled is from the trap settings. Classifications are only sent when it's set,
-+	// apart from test classifications.
-+	TrapEnabled bool
- }
- 
- type ATESLLastPrediction struct {
-@@ -71,7 +74,8 @@ func processATESL(config *CommsConfig, testClassification *TestClassification, e
+@@ -71,7 +71,7 @@ func processATESL(config *CommsConfig, testClassification *TestClassification, e
  
  	messenger := ATESLMessenger{
  		config.BaudRate,
 -		config.TrapSpecies,
 +		config.TrapConfig.TargetSpecies,
-+		config.TrapConfig.Enabled,
  	}
  
  	if testClassification != nil {
-@@ -97,6 +101,10 @@ func processATESL(config *CommsConfig, testClassification *TestClassification, e
- 		// Process the event, depending on the type
- 		switch v := e.(type) {
- 		case trackingEvent:
-+			if !messenger.TrapEnabled {
-+				log.Debug("Trap is disabled in the trap settings, not sending the classification")
-+				break
-+			}
- 			err := messenger.processTrackingEvent(v, &atesLastPrediction)
- 			if err != nil {
- 				log.Error("Error sending classification:", err)
 diff --git a/internal/tc2-hat-comms/config.go b/internal/tc2-hat-comms/config.go
 index 7cc26ba..f517227 100644
 --- a/internal/tc2-hat-comms/config.go
@@ -92,28 +70,25 @@ index 7cc26ba..f517227 100644
  	}, nil
  }
 diff --git a/internal/tc2-hat-comms/main.go b/internal/tc2-hat-comms/main.go
-index c1585ea..45a0ef6 100644
+index c1585ea..319d71b 100644
 --- a/internal/tc2-hat-comms/main.go
 +++ b/internal/tc2-hat-comms/main.go
-@@ -112,8 +112,11 @@ func Run(inputArgs []string, ver string) error {
+@@ -112,8 +112,8 @@ func Run(inputArgs []string, ver string) error {
  		}
  	}
  
 -	log.Info("Species to trap:\n", tracks.Species(config.TrapSpecies))
 -	log.Info("Species to protect:\n", tracks.Species(config.ProtectSpecies))
-+	if !config.TrapConfig.Enabled {
-+		log.Info("Trap is disabled in the trap settings, so classifications won't be acted on.")
-+	}
 +	log.Info("Species to trap:\n", tracks.Species(config.TrapConfig.TargetSpecies))
 +	log.Info("Species to protect:\n", tracks.Species(config.TrapConfig.ProtectSpecies))
  
  	eventsChan := make(chan event, 10)
  
 diff --git a/internal/tc2-hat-comms/simple.go b/internal/tc2-hat-comms/simple.go
-index 0cf8398..563cd46 100644
+index 0cf8398..15ccc14 100644
 --- a/internal/tc2-hat-comms/simple.go
 +++ b/internal/tc2-hat-comms/simple.go
-@@ -50,14 +50,17 @@ func processSimpleOutput(config *CommsConfig, eventSignals chan event) error {
+@@ -50,12 +50,12 @@ func processSimpleOutput(config *CommsConfig, eventSignals chan event) error {
  
  	for {
  		now := time.Now()
@@ -128,13 +103,8 @@ index 0cf8398..563cd46 100644
 +		} else if lastTrapSpeciesSighting.Add(config.TrapConfig.TrapDuration).After(now) {
  			trapEnabled = true // Enable trap if trap species has been sighted recently
  		}
-+		if !config.TrapConfig.Enabled {
-+			trapEnabled = false // The trap settings turn it off
-+		}
  
- 		// Check if the state has changed and if so, enable or disable the trap
- 		if trapEnabled != previousTrapEnabled {
-@@ -92,9 +95,12 @@ func processSimpleOutput(config *CommsConfig, eventSignals chan event) error {
+@@ -92,9 +92,12 @@ func processSimpleOutput(config *CommsConfig, eventSignals chan event) error {
  
  		// Delay 10 seconds or until the trap should be disabled
  		var delay = 10 * time.Second
@@ -150,7 +120,7 @@ index 0cf8398..563cd46 100644
  		}
  
  		// The default reason for enabling or disabling is that it timed out
-@@ -108,7 +114,7 @@ func processSimpleOutput(config *CommsConfig, eventSignals chan event) error {
+@@ -108,7 +111,7 @@ func processSimpleOutput(config *CommsConfig, eventSignals chan event) error {
  				log.Debugf("Received tracking event: %+v", v)
  				log.Debugf("Found new track: %+v", t)
  
@@ -159,7 +129,7 @@ index 0cf8398..563cd46 100644
  				if protect {
  					disablingReason = fmt.Sprintf("Found an %s of confidence %d that needs to be protected", animal, conf)
  					log.Debug(disablingReason)
-@@ -116,7 +122,7 @@ func processSimpleOutput(config *CommsConfig, eventSignals chan event) error {
+@@ -116,7 +119,7 @@ func processSimpleOutput(config *CommsConfig, eventSignals chan event) error {
  					break
  				}
  
@@ -169,17 +139,14 @@ index 0cf8398..563cd46 100644
  					enablingReason = fmt.Sprintf("Found an %s of confidence %d that needs to be trapped", animal, conf)
  					log.Debug(enablingReason)
 diff --git a/internal/tc2-hat-comms/trap-control.go b/internal/tc2-hat-comms/trap-control.go
-index af53252..4b19792 100644
+index af53252..64e1992 100644
 --- a/internal/tc2-hat-comms/trap-control.go
 +++ b/internal/tc2-hat-comms/trap-control.go
-@@ -163,15 +163,18 @@ func trapState(config *CommsConfig, protect, trap sighting, now time.Time) (enab
+@@ -163,15 +163,15 @@ func trapState(config *CommsConfig, protect, trap sighting, now time.Time) (enab
  	if config.LowPowerMode {
  		return false, "Camera is in low power mode, so it can't enable the trap", nil
  	}
 -	if !protect.time.IsZero() && protect.time.Add(config.ProtectDuration).After(now) {
-+	if !config.TrapConfig.Enabled {
-+		return false, "Trap is disabled in the trap settings", nil
-+	}
 +	if !protect.time.IsZero() && protect.time.Add(config.TrapConfig.ProtectDuration).After(now) {
  		return false, fmt.Sprintf("Found an %s of confidence %d that needs to be protected (seen at %s)",
  			protect.animal, protect.confidence, protect.time.Format("15:04:05")), &protect
@@ -194,7 +161,7 @@ index af53252..4b19792 100644
  		return true, "No protect or trap species seen recently, trap is enabled by default", nil
  	}
  	return false, "No protect or trap species seen recently, trap is disabled by default", nil
-@@ -270,7 +273,7 @@ func classificationChecks(config *CommsConfig, eventSignals chan event, messenge
+@@ -270,7 +270,7 @@ func classificationChecks(config *CommsConfig, eventSignals chan event, messenge
  		firstCheck = false
  
  		var delay = 10 * time.Second
@@ -203,7 +170,7 @@ index af53252..4b19792 100644
  		if trapEnabled && time.Until(trapDisableTime) < delay {
  			delay = time.Until(trapDisableTime)
  		}
-@@ -283,14 +286,14 @@ func classificationChecks(config *CommsConfig, eventSignals chan event, messenge
+@@ -283,14 +283,14 @@ func classificationChecks(config *CommsConfig, eventSignals chan event, messenge
  				log.Debugf("Received tracking event: %+v", v)
  				trackStartTime = v.TrackStartTime
  
@@ -221,30 +188,10 @@ index af53252..4b19792 100644
  					log.Debugf("Found an %s of confidence %d that needs to be trapped", animal, conf)
  					lastTrapSighting = sighting{time: time.Now(), animal: animal, confidence: conf}
 diff --git a/internal/tc2-hat-comms/trap-control_test.go b/internal/tc2-hat-comms/trap-control_test.go
-index 6787ab1..5547050 100644
+index 6787ab1..ad01ef2 100644
 --- a/internal/tc2-hat-comms/trap-control_test.go
 +++ b/internal/tc2-hat-comms/trap-control_test.go
-@@ -21,6 +21,7 @@ func TestTrapState(t *testing.T) {
- 		name             string
- 		enabledByDefault bool
- 		lowPowerMode     bool
-+		disabled         bool
- 		protect          sighting
- 		trap             sighting
- 		wantEnabled      bool
-@@ -90,14 +91,27 @@ func TestTrapState(t *testing.T) {
- 			wantEnabled:      false,
- 			wantReason:       "Camera is in low power mode, so it can't enable the trap",
- 		},
-+		{
-+			name:             "disabled in the trap settings",
-+			enabledByDefault: true,
-+			disabled:         true,
-+			trap:             possum(10 * time.Second),
-+			wantEnabled:      false,
-+			wantReason:       "Trap is disabled in the trap settings",
-+		},
- 	}
+@@ -94,10 +94,14 @@ func TestTrapState(t *testing.T) {
  
  	for _, tt := range tests {
  		t.Run(tt.name, func(t *testing.T) {
@@ -257,7 +204,6 @@ index 6787ab1..5547050 100644
 +				defaultState = config.TrapArmed
 +			}
 +			conf := &CommsConfig{TrapConfig: config.Trap{
-+				Enabled:         !tt.disabled,
 +				DefaultState:    defaultState,
 +				ProtectDuration: time.Minute,
 +				TrapDuration:    2 * time.Minute,

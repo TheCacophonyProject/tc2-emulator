@@ -403,14 +403,14 @@ fn newer_device_change_wins() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Trap settings: enabled, the default state, then the species to trap and to
+/// Trap settings: the default state, then the species to trap and to
 /// protect, each a map of species to the confidence needed. "armed" triggers on
 /// any motion unless a species to protect was seen recently; "safe" triggers only
 /// while a species to trap was seen recently, and none to protect.
-type Trap = (bool, String, Value, Value);
+type Trap = (String, Value, Value);
 
-fn trap(enabled: bool, default_state: &str, target: Value, protect: Value) -> Trap {
-    (enabled, default_state.into(), target, protect)
+fn trap(default_state: &str, target: Value, protect: Value) -> Trap {
+    (default_state.into(), target, protect)
 }
 
 /// Species with their confidences, with none as an empty map.
@@ -423,7 +423,6 @@ fn device_trap(device: &TestDevice) -> anyhow::Result<Trap> {
     let config = device.managementd.config()?;
     let trap = &config["trap"];
     Ok((
-        trap["Enabled"].as_bool().unwrap_or_default(),
         trap["DefaultState"].as_str().unwrap_or_default().into(),
         species(&trap["TargetSpecies"]),
         species(&trap["ProtectSpecies"]),
@@ -438,7 +437,6 @@ fn device_trap_config(device: &TestDevice) -> anyhow::Result<Value> {
 fn api_trap(settings: &Value) -> Trap {
     let trap = &settings["trap"];
     (
-        trap["enabled"].as_bool().unwrap_or_default(),
         trap["defaultState"].as_str().unwrap_or_default().into(),
         species(&trap["target"]),
         species(&trap["protect"]),
@@ -447,9 +445,8 @@ fn api_trap(settings: &Value) -> Trap {
 
 /// The portal's trap section. It sends the whole section, with each species'
 /// tuned confidence.
-fn portal_trap((enabled, default_state, target, protect): &Trap) -> Value {
+fn portal_trap((default_state, target, protect): &Trap) -> Value {
     json!({
-        "enabled": enabled,
         "defaultState": default_state,
         "target": target,
         "protect": protect,
@@ -457,14 +454,13 @@ fn portal_trap((enabled, default_state, target, protect): &Trap) -> Value {
     })
 }
 
-/// Enabled with species to trap and protect, armed then safe, with a species
-/// removed, then disabled.
+/// Species to trap and protect, armed then safe, with a species removed, then none and armed.
 fn trap_cases() -> [Trap; 4] {
     [
-        trap(true, "armed", json!({ "possum": 80, "cat": 80 }), json!({ "kiwi": 80 })),
-        trap(true, "safe", json!({ "possum": 80, "cat": 80 }), json!({ "kiwi": 80 })),
-        trap(true, "safe", json!({ "possum": 80 }), json!({})),
-        trap(false, "armed", json!({}), json!({})),
+        trap("armed", json!({ "possum": 80, "cat": 80 }), json!({ "kiwi": 80 })),
+        trap("safe", json!({ "possum": 80, "cat": 80 }), json!({ "kiwi": 80 })),
+        trap("safe", json!({ "possum": 80 }), json!({})),
+        trap("armed", json!({}), json!({})),
     ]
 }
 
@@ -499,11 +495,10 @@ fn device_trap_syncs_to_portal() -> anyhow::Result<()> {
 
     for case in trap_cases() {
         // Set the way Sidekick sets config sections.
-        let (enabled, default_state, target, protect) = &case;
+        let (default_state, target, protect) = &case;
         device.managementd.set_config(
             "trap",
             json!({
-                "enabled": enabled,
                 "default-state": default_state,
                 "target-species": target,
                 "protect-species": protect,
@@ -523,7 +518,7 @@ fn device_trap_syncs_to_portal() -> anyhow::Result<()> {
 fn invalid_portal_trap_settings_are_ignored() -> anyhow::Result<()> {
     let device = set_up()?;
     device.managementd.set_config("thermal-recorder", json!({ "use-low-power-mode": false }))?;
-    let before = trap(true, "safe", json!({ "possum": 80 }), json!({ "kiwi": 80 }));
+    let before = trap("safe", json!({ "possum": 80 }), json!({ "kiwi": 80 }));
     device
         .user
         .update_device_settings(device.device_id, json!({ "trap": portal_trap(&before) }))?;
@@ -533,7 +528,7 @@ fn invalid_portal_trap_settings_are_ignored() -> anyhow::Result<()> {
     // The API takes any whole number as a confidence. The power mode is valid, so
     // is still applied.
     let updated = now_iso();
-    let mut invalid = portal_trap(&trap(false, "armed", json!({ "possum": 101 }), json!({})));
+    let mut invalid = portal_trap(&trap("armed", json!({ "possum": 101 }), json!({})));
     invalid["updated"] = updated.clone().into();
     device.user.update_device_settings(
         device.device_id,
@@ -555,8 +550,6 @@ fn invalid_portal_trap_settings_are_ignored() -> anyhow::Result<()> {
 #[ignore = "needs a running emulator and API; run with `make e2e`"]
 fn legacy_sidekick_trap_settings() -> anyhow::Result<()> {
     let device = set_up()?;
-    // Whatever earlier tests left it as, on the same device.
-    let (enabled, ..) = device_trap(&device)?;
 
     // Sidekick's AI control page, which still sets the trap settings in comms. With
     // comms disabled, as the emulator has no trap for tc2-hat-comms to talk to.
@@ -571,9 +564,8 @@ fn legacy_sidekick_trap_settings() -> anyhow::Result<()> {
     };
     device.managementd.as_sidekick().set_config("comms", serde_json::to_value(&legacy)?)?;
 
-    // They're moved to the trap section, which is enabled or not as before, as that's
-    // left to the portal.
-    let want = trap(enabled, "safe", json!({ "possum": 80 }), json!({}));
+    // They're moved to the trap section.
+    let want = trap("safe", json!({ "possum": 80 }), json!({}));
     assert_eq!(device_trap(&device)?, want);
     let config = device.managementd.as_sidekick().config()?;
     assert_eq!(config["trap"]["TrapDuration"], json!(120_000_000_000u64));
@@ -650,13 +642,16 @@ fn device_comms_sync_to_portal() -> anyhow::Result<()> {
     assert_eq!(comms["powerUpDuration"], "45s", "{comms}");
     assert_eq!(comms["bluetooth"], false, "{comms}");
 
-    // The trap output is the API's "uart", whichever of its names the device has.
+    // Sidekick's "uart" is trap-control, which is how the device keeps it and the API has it.
     device
         .managementd
-        .set_config("comms", json!({ "comms-out": "trap-control", "target-species": {} }))?;
-    wait_for_device("the trap output to reach the API", &json!("uart"), || {
+        .as_sidekick()
+        .set_config("comms", json!({ "comms-out": "uart", "trap-species": {} }))?;
+    assert_eq!(device.managementd.config()?["comms"]["CommsOut"], "trap-control");
+    wait_for_device("the trap output to reach the API", &json!("trap-control"), || {
         Ok(device.settings()?["comms"]["mode"].clone())
     })?;
+    assert_eq!(device.managementd.as_sidekick().comms_config()?.comms_out, Some(CommsOut::Uart));
     Ok(())
 }
 

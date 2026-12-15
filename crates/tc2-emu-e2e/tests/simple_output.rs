@@ -13,7 +13,7 @@
 mod common;
 
 use common::{
-    CHECK_INTERVAL, DURATION, NO_CHANGE, SLACK, TIMEOUT, classify, set_portal_trap, set_up_comms,
+    CHECK_INTERVAL, DURATION, NO_CHANGE, SLACK, TIMEOUT, classify, set_up_comms,
     wait_for_classifier_labels, wait_for_comms_log, wait_for_event,
 };
 use std::thread::sleep;
@@ -115,8 +115,8 @@ fn armed_output_is_lowered_by_a_protected_species_until_the_protect_duration_pas
 
 /// Safe by default, with a 20s trap duration: the output stays low; a possum below its
 /// confidence, or a species in neither list, leaves it low; a possum raises it for the trap
-/// duration (the simple output waits for exactly that); and turned off on the portal, it's
-/// low and a possum doesn't raise it.
+/// duration (the simple output waits for exactly that); and with comms turned off while it's
+/// raised, it goes low at once.
 #[test]
 #[ignore = "needs a running emulator and API; run with `make e2e`"]
 fn safe_output_is_raised_by_a_target_species_until_the_trap_duration_passes() -> anyhow::Result<()>
@@ -141,21 +141,17 @@ fn safe_output_is_raised_by_a_target_species_until_the_trap_duration_passes() ->
     assert!(enabled >= duration - SLACK, "low again after {enabled:?}, before the trap duration");
     assert!(enabled <= duration + SLACK, "low again after {enabled:?}");
 
-    // Turned off on the portal: tc2-hat-comms restarts with the new settings.
-    let since = Guest::now()?;
-    let off =
-        PortalTrapSettings::safe().target(Species::Possum, Confidence::percent(80)).disabled();
-    set_portal_trap(&device, &off)?;
-    wait_for_comms_log(
-        "tc2-hat-comms to restart with the trap turned off",
-        since,
-        "Running simple output.",
-    )?;
-    wait_for_classifier_labels()?;
-    wait_for_level("the output to be low with the trap turned off", false)?;
+    // Raised again, then comms turned off: the output goes low straight away, well before
+    // the trap duration would have.
     classify(Species::Possum, Confidence::percent(95))?;
-    assert_level_stays("a possum with the trap turned off", false)?;
-
+    wait_for_level("a possum to raise the output again", true)?;
+    let off = Instant::now();
     device.managementd.set_comms(CommsSettings::off())?;
+    wait_for_level("the output to go low with comms turned off", false)?;
+    assert!(
+        off.elapsed() < duration - SLACK,
+        "low after {:?}, as if the trap duration passed",
+        off.elapsed()
+    );
     Ok(())
 }

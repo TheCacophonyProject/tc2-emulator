@@ -470,7 +470,6 @@ pub enum TrapDefaultState {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PortalTrapSettings {
-    pub enabled: bool,
     pub default_state: TrapDefaultState,
     pub target: SpeciesConfidences,
     pub protect: SpeciesConfidences,
@@ -479,19 +478,18 @@ pub struct PortalTrapSettings {
 }
 
 impl PortalTrapSettings {
-    /// Turned on and armed, with no species yet, changed now.
+    /// Armed, with no species yet, changed now.
     pub fn armed() -> Self {
         Self::with_default_state(TrapDefaultState::Armed)
     }
 
-    /// Turned on and safe, with no species yet, changed now.
+    /// Safe, with no species yet, changed now.
     pub fn safe() -> Self {
         Self::with_default_state(TrapDefaultState::Safe)
     }
 
     fn with_default_state(default_state: TrapDefaultState) -> Self {
         PortalTrapSettings {
-            enabled: true,
             default_state,
             target: SpeciesConfidences::new(),
             protect: SpeciesConfidences::new(),
@@ -511,15 +509,9 @@ impl PortalTrapSettings {
         self
     }
 
-    /// Turned off: classifications aren't acted on.
-    pub fn disabled(mut self) -> Self {
-        self.enabled = false;
-        self
-    }
-
     /// Whether the trap is enabled when no species have been seen recently.
     pub fn enabled_by_default(&self) -> bool {
-        self.enabled && self.default_state == TrapDefaultState::Armed
+        self.default_state == TrapDefaultState::Armed
     }
 }
 
@@ -671,7 +663,6 @@ impl Default for DeviceTrapSettings {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct TrapConfig {
-    pub enabled: bool,
     pub default_state: TrapDefaultState,
     #[serde(deserialize_with = "null_as_empty")]
     pub target_species: SpeciesConfidences,
@@ -742,13 +733,12 @@ mod tests {
     fn portal_settings_are_written_as_the_portal_does() {
         let settings = PortalTrapSettings::safe()
             .target(Species::Possum, Confidence::percent(80))
-            .protect(Species::FalsePositive, Confidence::percent(70))
-            .disabled();
+            .protect(Species::FalsePositive, Confidence::percent(70));
         let mut written = serde_json::to_value(&settings).unwrap();
         written.as_object_mut().unwrap().remove("updated");
         assert_eq!(
             written,
-            json!({ "enabled": false, "defaultState": "safe", "target": { "possum": 80 }, "protect": { "false-positive": 70 } })
+            json!({ "defaultState": "safe", "target": { "possum": 80 }, "protect": { "false-positive": 70 } })
         );
     }
 }

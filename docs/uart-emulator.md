@@ -1,5 +1,7 @@
 # Peripherals on the UART
 
+The outputs themselves, and the settings each uses: [comms-outputs.md](comms-outputs.md). This is about emulating what they talk to.
+
 `crates/tc2-emu-uart` is what's plugged into the TC2 HAT's UART: QEMU gives the guest a
 16550 (`pci-serial`, linked as `/dev/serial0`) backed by `$STATE/uart.sock`, which it
 connects to. tc2-hat-comms (tc2-hat-controller's `internal/tc2-hat-comms`) is the only user
@@ -8,7 +10,7 @@ of its serial outputs. Tests plug in the one they need:
 
 | `comms-out` | Device | Tests |
 |---|---|---|
-| `trap-control` (or `uart`) | `trap`: spool-py on a trap's PCB (docs/trap-emulator.md) | `trap.rs` |
+| `trap-control` (Sidekick's `uart` is stored as this) | `trap`: spool-py on a trap's PCB (docs/trap-emulator.md) | `trap.rs` |
 | `at-esl` | `esl-node`: a Celium ESL node | `at_esl.rs` |
 | `json-out` | `capture`: keeps each line written | `json_out.rs` |
 | `simple` | none: it drives GPIO14 (the UART's TX pin) as a GPIO | `simple_output.rs` |
@@ -62,8 +64,7 @@ at-esl acts on `TrackingReprocessed` signals: the classifier's post-processing o
 finished recording, which managementd turns on (`[thermal-motion] postprocess`) for this
 output. `tc2-emu-track --reprocessed` sends one.
 
-It isn't a trap, so its species are `[comms] target-species`, not `[trap]`'s, and it doesn't
-depend on `[trap] enabled`. Sidekick writes them as `[comms] trap-species`, as it always has;
+It isn't a trap, so its species are `[comms] target-species`, not `[trap]`'s. Sidekick writes them as `[comms] trap-species`, as it always has;
 managementd keeps that in `[comms]` as `target-species` while `comms-out` is `at-esl`, and
 moves it to `[trap]` for the other outputs. go-config's `MigrateLegacyComms`, which
 tc2-hat-comms runs at start, does the same for an older config file (guest patches go-config/0001,

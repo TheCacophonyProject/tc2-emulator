@@ -69,9 +69,7 @@ pub fn set_portal_trap(device: &TestDevice, trap: &PortalTrapSettings) -> anyhow
     device.managementd.trigger_config_sync()?;
     wait_for("the portal's trap settings to reach the device", TIMEOUT, || {
         let got = device.managementd.trap_config()?;
-        Ok((got.enabled == trap.enabled
-            && got.default_state == trap.default_state
-            && got.target_species == trap.target)
+        Ok((got.default_state == trap.default_state && got.target_species == trap.target)
             .then_some(()))
     })
 }

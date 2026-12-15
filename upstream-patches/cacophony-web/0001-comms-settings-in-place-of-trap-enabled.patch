@@ -1,0 +1,231 @@
+diff --git a/api/api/V1/Group.ts b/api/api/V1/Group.ts
+index f7483fd0..870ad3c1 100755
+--- a/api/api/V1/Group.ts
++++ b/api/api/V1/Group.ts
+@@ -1713,7 +1713,8 @@ export default function (app: Application, baseUrl: string) {
+       if (request.query["only-active"]) {
+         deviceWhere.active = true;
+       }
+-      // Traps: get all devices with a latest device history where there is a trap enabled in settings.
++      // Traps: get all devices with a latest device history where comms is enabled, running an
++      // output that controls a trap.
+       const latestDeviceHistories = await DeviceHistory.findAll({
+         attributes: [
+           [
+@@ -1728,7 +1729,7 @@ export default function (app: Application, baseUrl: string) {
+         where: {
+           [Op.and]: [
+             Sequelize.literal(
+-              `("DeviceHistory".settings->'trap'->>'enabled')::boolean = true`,
++              `("DeviceHistory".settings->'comms'->>'enabled')::boolean = true AND "DeviceHistory".settings->'comms'->>'mode' IN ('trap-control', 'simple')`,
+             ),
+           ],
+         },
+diff --git a/browse-next/src/components/DeviceTrapSettings.vue b/browse-next/src/components/DeviceTrapSettings.vue
+index b38c18cb..4252a24a 100644
+--- a/browse-next/src/components/DeviceTrapSettings.vue
++++ b/browse-next/src/components/DeviceTrapSettings.vue
+@@ -80,13 +80,19 @@ const trapMode = ref<"armed" | "safe">("armed");
+ const showCaptureTargetsModal = ref<boolean>(false);
+ const showProtectedModal = ref<boolean>(false);
+ const trapIsEnabled = ref<boolean>(false);
++// The device's comms outputs that control a trap. Which one is set (and that comms has been set
++// up at all) is done on the device, so it's only possible to turn the trap on or off here when
++// it's one of these.
++const trapCommsModes = ["trap-control", "simple"];
++const commsControlsTrap = computed<boolean>(() =>
++  trapCommsModes.includes(settings.value?.comms?.mode || ""),
++);
+ const showSetDeviceToHighPowerModal = ref<boolean>(false);
+ const settings = ref<ApiDeviceHistorySettings | null>(null);
+ const settingsLoading = ref<boolean>(false);
+ const deviceId = Number(route.params.deviceId) as DeviceId;
+ 
+ const defaultTrapState = (): TrapSettings => ({
+-  enabled: false,
+   target: {},
+   protect: {},
+   defaultState: "armed",
+@@ -111,10 +117,15 @@ watch(showProtectedModal, (show: boolean) => {
+ 
+ watch(trapIsEnabled, (nextEnabled: boolean, prevEnabled: boolean) => {
+   if (nextEnabled !== prevEnabled) {
+-    const updatedAt = new Date().toISOString();
++    // The trap works while the device's comms is enabled, so this turns comms on or off,
++    // keeping the rest of its settings as the device reported them (the API replaces the
++    // whole section when it's changed).
+     settings.value!.trap = settings.value!.trap || defaultTrapState();
+-    settings.value!.trap.enabled = nextEnabled;
+-    settings.value!.trap.updated = updatedAt;
++    settings.value!.comms = {
++      ...(settings.value!.comms || {}),
++      enabled: nextEnabled,
++      updated: new Date().toISOString(),
++    };
+     if (nextEnabled) {
+       // Safe to flip on immediately, without waiting for the save to
+       // complete - enabling this trap definitely means the project now has
+@@ -198,7 +209,8 @@ onBeforeMount(async () => {
+   const response = await ClientApi.Devices.getSettingsForDevice(deviceId);
+   if (response.success) {
+     settings.value = response.result.settings || {};
+-    trapIsEnabled.value = settings.value?.trap?.enabled || false;
++    trapIsEnabled.value =
++      (settings.value?.comms?.enabled && commsControlsTrap.value) || false;
+     trapMode.value = settings.value?.trap?.defaultState || "armed";
+     watchSettings = watch(() => settings.value, settingsUpdated, {
+       deep: true,
+@@ -490,6 +502,20 @@ const showAlertIfDeviceAutomaticallySetToHighPowerMode = (
+             <span class="text-secondary">Saving</span>
+           </div>
+         </template>
++        <b-alert
++          :model-value="!commsControlsTrap"
++          variant="warning"
++          :no-animation="true"
++          class="mb-3"
++          data-cy="comms not set up for a trap"
++        >
++          <div class="d-flex">
++            <material-symbol name="warning" class="me-2" size="1.25rem" />
++            This device's comms isn't set up to control a trap. Set its comms
++            output to trap control (or simple) on the device, with Sidekick,
++            before enabling the trap here.
++          </div>
++        </b-alert>
+         <p>
+           Enable a trap to configure its settings. Enabling a trap will set the
+           device connected to it to high power mode. <br />
+@@ -499,6 +525,7 @@ const showAlertIfDeviceAutomaticallySetToHighPowerMode = (
+           switch
+           size="lg"
+           v-model="trapIsEnabled"
++          :disabled="!commsControlsTrap"
+           class="mb-3 fw-medium"
+           data-cy="toggle trap enabled"
+           @update:model-value="
+diff --git a/e2e-tests/tests/browser-tests/device-actions-ui.spec.ts b/e2e-tests/tests/browser-tests/device-actions-ui.spec.ts
+index da65d1a7..8b07ef6f 100644
+--- a/e2e-tests/tests/browser-tests/device-actions-ui.spec.ts
++++ b/e2e-tests/tests/browser-tests/device-actions-ui.spec.ts
+@@ -22,6 +22,15 @@ const signInNewAdminUserAndEnableATrap = async (page: Page, project: ProjectBund
+   const adminUser = project.getAdminUser();
+   const projectName = project.projectHandle.testId;
+   const deviceHandle = project.getDevice();
++  // A trap can be turned on and off in browse once the device has been set up (physically,
++  // with Sidekick) to use a comms output that controls one.
++  await project.api().Devices.updateDeviceSettings(deviceHandle.id, {
++    comms: {
++      enabled: false,
++      mode: "trap-control",
++      updated: new Date().toISOString(),
++    },
++  });
+   await test.step("Sign in user", async () => {
+     await confirmEmailAddressViaApi(adminUser);
+     // Log in user.
+diff --git a/e2e-tests/tests/device-actions.spec.ts b/e2e-tests/tests/device-actions.spec.ts
+index 688077ff..02073584 100644
+--- a/e2e-tests/tests/device-actions.spec.ts
++++ b/e2e-tests/tests/device-actions.spec.ts
+@@ -11,6 +11,7 @@ import {
+   ApiDeviceResponse,
+   DeviceActionDecision,
+   TrapSettings,
++  CommsSettings,
+ } from "@shared/api/device";
+ import { DeviceSim } from "@/helpers/device-sim";
+ import { addHours, addMinutes, addSeconds } from "@/helpers/date-helpers";
+@@ -32,7 +33,13 @@ test("A user sets trap configuration", async () => {
+     target: {},
+     defaultState: "armed",
+     updated: addMinutes(initialDateTime, 1).toISOString(),
++  };
++
++  // A trap works while the device's comms is enabled with an output that controls it.
++  const commsSettings: CommsSettings = {
+     enabled: true,
++    mode: "trap-control",
++    updated: trapSettings.updated,
+   };
+ 
+   // NOTE: When a user sets trap settings via browse, if existing trap settings
+@@ -42,6 +49,7 @@ test("A user sets trap configuration", async () => {
+   // TODO: UI tests for these cases.
+   await AdminUser.Devices.updateDeviceSettings(deviceHandle.id, {
+     trap: trapSettings,
++    comms: commsSettings,
+   });
+ 
+   {
+@@ -95,10 +103,17 @@ test("A device polls for actions", async ({ smallCptv }) => {
+     target: { possum: 80, cat: 80 },
+     defaultState: "armed",
+     updated: addMinutes(initialDateTime, 1).toISOString(),
++  };
++
++  // A trap works while the device's comms is enabled with an output that controls it.
++  const commsSettings: CommsSettings = {
+     enabled: true,
++    mode: "trap-control",
++    updated: trapSettings.updated,
+   };
+   await AdminUser.Devices.updateDeviceSettings(deviceHandle.id, {
+     trap: trapSettings,
++    comms: commsSettings,
+   });
+   await device.syncSettings();
+ 
+@@ -306,10 +321,17 @@ test("A user gets a notification email if there is a trap action pending, unless
+     target: { possum: 80, cat: 80 },
+     defaultState: "armed",
+     updated: addMinutes(initialDateTime, 1).toISOString(),
++  };
++
++  // A trap works while the device's comms is enabled with an output that controls it.
++  const commsSettings: CommsSettings = {
+     enabled: true,
++    mode: "trap-control",
++    updated: trapSettings.updated,
+   };
+   await AdminUser.Devices.updateDeviceSettings(deviceHandle.id, {
+     trap: trapSettings,
++    comms: commsSettings,
+   });
+   await device.syncSettings();
+ 
+diff --git a/types/api/device.d.ts b/types/api/device.d.ts
+index 01634ed7..55faef89 100644
+--- a/types/api/device.d.ts
++++ b/types/api/device.d.ts
+@@ -96,7 +96,22 @@ export type TrapSettings = {
+   // This setting is about whether the trap will trigger before there is any
+   // AI classification, or if it waits for a positive classification before triggering.
+   defaultState: TrapMode;
++} & SettingsBase;
++
++// The device's comms (what a trap or the Celium network is connected to), as the device
++// reports it, and as it can be changed from here. Sidekick calls "trap-control" "uart".
++export type CommsMode = "trap-control" | "simple" | "json-out" | "at-esl";
++export type CommsPowerOutput = "on" | "off" | "comms-only";
++export type CommsSettings = {
+   enabled: boolean;
++  mode?: CommsMode;
++  // Species the non-trap outputs (at-esl) send classifications of, with the confidence
++  // from 0 to 100 that the device's classifier needs for each. Not the trap's `target`.
++  target?: TrapSpeciesConfidences;
++  bluetooth?: boolean;
++  powerOutput?: CommsPowerOutput;
++  // A duration like "30s".
++  powerUpDuration?: string;
+ } & SettingsBase;
+ 
+ export type ImageMimeTypes =
+@@ -126,6 +141,7 @@ export interface ApiDeviceHistorySettings extends Record<string, unknown> {
+   windows?: WindowsSettings;
+   battery?: BatterySettings;
+   trap?: TrapSettings;
++  comms?: CommsSettings;
+   location?: LatLng;
+   synced?: boolean;
+ }

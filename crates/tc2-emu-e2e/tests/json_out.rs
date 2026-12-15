@@ -33,15 +33,13 @@ fn classification(species: Species, confidence: Confidence) -> JsonOutMessage {
 }
 
 /// Every classification is written as a line of JSON with its scores, whether or not the
-/// trap settings name it as a species to trap or protect, and even with the trap turned off
-/// on the portal, as json-out doesn't act on them.
+/// trap settings name it as a species to trap or protect, as json-out doesn't act on them.
 #[test]
 #[ignore = "needs a running emulator and API; run with `make e2e`"]
 fn classifications_are_written_as_json_lines() -> anyhow::Result<()> {
     let portal = PortalTrapSettings::armed()
         .target(Species::Possum, Confidence::percent(80))
-        .protect(Species::Kiwi, Confidence::percent(70))
-        .disabled();
+        .protect(Species::Kiwi, Confidence::percent(70));
     let comms = set_up_comms(
         &portal,
         &DeviceTrapSettings::default(),

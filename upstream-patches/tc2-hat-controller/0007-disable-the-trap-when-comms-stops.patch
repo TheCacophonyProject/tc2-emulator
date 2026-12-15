@@ -1,0 +1,236 @@
+diff --git a/internal/tc2-hat-comms/disable.go b/internal/tc2-hat-comms/disable.go
+new file mode 100644
+index 0000000..ffdee5a
+--- /dev/null
++++ b/internal/tc2-hat-comms/disable.go
+@@ -0,0 +1,130 @@
++package comms
++
++import (
++	"fmt"
++	"sync"
++	"time"
++
++	goconfig "github.com/TheCacophonyProject/go-config"
++	"github.com/TheCacophonyProject/tc2-hat-controller/serialhelper"
++	"periph.io/x/conn/v3/gpio"
++	"periph.io/x/conn/v3/gpio/gpioreg"
++	"periph.io/x/host/v3"
++)
++
++// Turning comms off (or changing its output) must leave a trap disabled, not as it last was:
++// a simple output's pin high, or a trap enabled until its last ENABLE runs out. The running
++// output registers what disables it, which is done before this process exits for the change
++// in config, and a process started with comms disabled does the same, in case it was never
++// done (the camera lost power or crashed while the trap was enabled).
++
++// disableTimeout is the longest that disabling a trap is waited for.
++const disableTimeout = 15 * time.Second
++
++var (
++	disableMu     sync.Mutex
++	disableOutput func()
++)
++
++// setDisableOutput sets what disables the running output's trap, or clears it.
++func setDisableOutput(disable func()) {
++	disableMu.Lock()
++	defer disableMu.Unlock()
++	disableOutput = disable
++}
++
++// outputOf is the comms output by its current name.
++func outputOf(c *goconfig.Comms) string {
++	return goconfig.NormaliseCommsOut(c.CommsOut)
++}
++
++// isTrapOutput is whether the output controls a trap, which needs disabling when it stops.
++func isTrapOutput(output string) bool {
++	return output == goconfig.CommsOutTrapControl || output == "simple"
++}
++
++// needsDisableBeforeExit is whether the process exiting for the config to change from old to
++// new would leave a trap enabled: it was running an output that controls one, and comms is now
++// off or the output is different. Other changes (such as the species) restart it, which works
++// out the trap's state again, without a disable in between.
++func needsDisableBeforeExit(old, new *CommsConfig) bool {
++	if !old.Enable || !isTrapOutput(outputOf(&old.Comms)) {
++		return false
++	}
++	return !new.Enable || outputOf(&new.Comms) != outputOf(&old.Comms)
++}
++
++// disableBeforeExit disables the running output's trap, waiting up to disableTimeout.
++func disableBeforeExit() {
++	disableMu.Lock()
++	disable := disableOutput
++	disableMu.Unlock()
++	if disable == nil {
++		return
++	}
++	log.Info("Comms is being turned off or changed, disabling the trap first.")
++	runWithTimeout(disable)
++}
++
++// disableAtStart disables the trap of the output that comms was last set to, when it starts
++// with comms disabled. It is best effort: nothing may be connected.
++func disableAtStart(config *CommsConfig) {
++	output := outputOf(&config.Comms)
++	if !isTrapOutput(output) {
++		return
++	}
++	log.Infof("Comms is disabled, making sure the %s trap is disabled.", output)
++	runWithTimeout(func() {
++		var err error
++		if output == "simple" {
++			err = setSimplePinLow(config.UartTxPin)
++		} else {
++			err = disableTrapOverUART()
++		}
++		if err != nil {
++			log.Warnf("Couldn't make sure the trap is disabled: %v", err)
++		}
++	})
++}
++
++// runWithTimeout runs f, giving up waiting for it after disableTimeout.
++func runWithTimeout(f func()) {
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		f()
++	}()
++	select {
++	case <-done:
++	case <-time.After(disableTimeout):
++		log.Warn("Timed out waiting for the trap to be disabled.")
++	}
++}
++
++// setSimplePinLow drives the simple output's pin low.
++func setSimplePinLow(pinName string) error {
++	if _, err := host.Init(); err != nil {
++		return fmt.Errorf("failed to initialize periph: %v", err)
++	}
++	pin := gpioreg.ByName(pinName)
++	if pin == nil {
++		return fmt.Errorf("failed to find out pin '%s'", pinName)
++	}
++	return pin.Out(gpio.Low)
++}
++
++// disableTrapOverUART opens the UART (trap control is always at 9600 baud), sends the trap
++// DISABLE and closes it.
++func disableTrapOverUART() error {
++	port, err := serialhelper.OpenSerial(gpio.High, gpio.Low, 9600)
++	if err != nil {
++		return fmt.Errorf("failed to open serial port: %v", err)
++	}
++	defer port.Close()
++	messenger := NewTrapMessenger(port)
++	messenger.Start()
++	if _, err := messenger.SetEnable(false); err != nil {
++		return fmt.Errorf("failed to disable the trap: %v", err)
++	}
++	return nil
++}
+diff --git a/internal/tc2-hat-comms/disable_test.go b/internal/tc2-hat-comms/disable_test.go
+new file mode 100644
+index 0000000..e4d79ac
+--- /dev/null
++++ b/internal/tc2-hat-comms/disable_test.go
+@@ -0,0 +1,34 @@
++package comms
++
++import (
++	"testing"
++
++	goconfig "github.com/TheCacophonyProject/go-config"
++	"github.com/stretchr/testify/assert"
++)
++
++func commsConfig(enable bool, out string) *CommsConfig {
++	return &CommsConfig{Comms: goconfig.Comms{Enable: enable, CommsOut: out}}
++}
++
++func TestNeedsDisableBeforeExit(t *testing.T) {
++	for name, test := range map[string]struct {
++		old, new *CommsConfig
++		want     bool
++	}{
++		"turned off":                 {commsConfig(true, "simple"), commsConfig(false, "simple"), true},
++		"trap control turned off":    {commsConfig(true, "trap-control"), commsConfig(false, "trap-control"), true},
++		"sidekick's uart turned off": {commsConfig(true, "uart"), commsConfig(false, "uart"), true},
++		"output changed":             {commsConfig(true, "simple"), commsConfig(true, "trap-control"), true},
++		"changed from a trap":        {commsConfig(true, "trap-control"), commsConfig(true, "at-esl"), true},
++		"uart renamed":               {commsConfig(true, "uart"), commsConfig(true, "trap-control"), false},
++		"another setting changed":    {commsConfig(true, "simple"), commsConfig(true, "simple"), false},
++		"was off":                    {commsConfig(false, "simple"), commsConfig(true, "simple"), false},
++		"at-esl turned off":          {commsConfig(true, "at-esl"), commsConfig(false, "at-esl"), false},
++		"json-out turned off":        {commsConfig(true, "json-out"), commsConfig(false, "json-out"), false},
++	} {
++		t.Run(name, func(t *testing.T) {
++			assert.Equal(t, test.want, needsDisableBeforeExit(test.old, test.new))
++		})
++	}
++}
+diff --git a/internal/tc2-hat-comms/main.go b/internal/tc2-hat-comms/main.go
+index ce005b8..84189ad 100644
+--- a/internal/tc2-hat-comms/main.go
++++ b/internal/tc2-hat-comms/main.go
+@@ -58,6 +58,9 @@ func checkConfigChanges(conf *CommsConfig, configDir string) error {
+ 		diff := cmp.Diff(conf, newConfig)
+ 		log.Debug("Config diff:", diff)
+ 		if diff != "" {
++			if needsDisableBeforeExit(conf, newConfig) {
++				disableBeforeExit()
++			}
+ 			log.Info("Config changed. Exiting to allow systemctl to restart service.")
+ 			os.Exit(0)
+ 		} else {
+@@ -107,6 +110,7 @@ func Run(inputArgs []string, ver string) error {
+ 
+ 	if !config.Enable {
+ 		log.Info("Comms disabled, not doing anything.")
++		disableAtStart(config)
+ 		for {
+ 			time.Sleep(time.Second)
+ 		}
+diff --git a/internal/tc2-hat-comms/simple.go b/internal/tc2-hat-comms/simple.go
+index 15ccc14..004c33e 100644
+--- a/internal/tc2-hat-comms/simple.go
++++ b/internal/tc2-hat-comms/simple.go
+@@ -41,6 +41,14 @@ func processSimpleOutput(config *CommsConfig, eventSignals chan event) error {
+ 		return fmt.Errorf("failed to set out pin low: %v", err)
+ 	}
+ 
++	// Turning comms off, or changing its output, leaves the pin low.
++	setDisableOutput(func() {
++		if err := outPin.Out(gpio.Low); err != nil {
++			log.Errorf("Failed to set out pin low: %v", err)
++		}
++	})
++	defer setDisableOutput(nil)
++
+ 	trapEnabled := false
+ 	previousTrapEnabled := false
+ 	lastProtectSpeciesSighting := time.Time{}
+diff --git a/internal/tc2-hat-comms/trap-control.go b/internal/tc2-hat-comms/trap-control.go
+index 64e1992..cbe6874 100644
+--- a/internal/tc2-hat-comms/trap-control.go
++++ b/internal/tc2-hat-comms/trap-control.go
+@@ -40,6 +40,14 @@ func processTrapControl(config *CommsConfig, eventSignals chan event) error {
+ 	messenger.History = history
+ 	messenger.Start()
+ 
++	// Turning comms off, or changing its output, disables the trap.
++	setDisableOutput(func() {
++		if _, err := messenger.SetEnable(false); err != nil {
++			log.Errorf("Failed to disable the trap: %v", err)
++		}
++	})
++	defer setDisableOutput(nil)
++
+ 	// Start the DBus service so other services can see how connecting to the trap is
+ 	// going, and once connected, send requests to the trap.
+ 	if err := startTrapService(messenger); err != nil {

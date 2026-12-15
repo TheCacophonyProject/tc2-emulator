@@ -31,8 +31,8 @@ To upstream:
 
 - `tc2-hat-controller/0001-trap-settings-from-portal.patch`: every tc2-hat-comms output
   (trap-control, simple, at-esl) reads how to act on classifications from `[trap]`
-  (species, default state, durations), which `[trap].enabled` turns on and off; `[comms]`
-  just picks the output. Against main at fdaed59 (2026-11-12; moves the trap-duration/protect-duration check it added to `[trap]`). Bumps go-config
+  (species, default state, durations), which act while `[comms] enable` is on; `[comms]`
+  picks the output. Against main at fdaed59 (2026-11-12; moves the trap-duration/protect-duration check it added to `[trap]`). Bumps go-config
   to v1.37.0 (released, 2026-12-09), which removes the trap settings from `[comms]`; without the bump it doesn't compile.
   The emulator and real image build it as `guest/patches/tc2-hat-controller/0004`, the same change rebased onto the
   v0.36.1 release (it doesn't apply to it as is). v0.36.1 was tagged on the `update-signal` branch (2026-11-05), before
@@ -40,7 +40,7 @@ To upstream:
   well, and main doesn't have `update-signal`'s 14-field Tracking signal yet: the next release needs both.
 
   **at-esl** isn't a trap, so it has its own species list, `[comms] target-species`, and doesn't
-  depend on `[trap].enabled`: see `tc2-hat-controller/0005`, `go-config/0001` and
+  depend on anything but `[comms] enable`: see `tc2-hat-controller/0005`, `go-config/0001` and
   `management-interface/0001` (decided 2026-12-09, written 2026-12-15).
 - `go-config/0001-comms-target-species-and-legacy-migration.patch`: `Comms.TargetSpecies`
   (`target-species`), which at-esl reads, and `Config.MigrateLegacyComms`, which moves the
@@ -50,8 +50,12 @@ To upstream:
   `bluetooth`, `powerOutput`, `powerUpDuration`, all both ways), and the rules for what comms needs
   of other sections (`ThermalMotionForComms`, `NeedsMediumPower`) that sync applies to
   thermal-motion and thermal-recorder when comms changes, and managementd shares.
-- `cacophony-web/0001-comms-settings-type.patch`: the `comms` device settings type (the API
-  keeps settings as they are given, so this is only types). Browse doesn't show them yet.
+- `cacophony-web/0001-comms-settings-in-place-of-trap-enabled.patch`: the `comms` device settings
+  type (the API keeps settings as they are given, so the type and its JSON schema are what's
+  checked), and no `enabled` in the `trap` settings: a trap works while comms is enabled with the
+  `trap-control` or `simple` output, which is what "devices with active traps" looks for, and
+  what browse's trap toggle sets (the toggle is only available when the device's comms mode is one of
+  those: setting the output up is done on the device). Browse's UI and the Playwright specs were changed but not run.
 - `management-interface/0001-at-esl-species-list-in-comms.patch`: Sidekick still sets
   and reads `trap-species` in `[comms]`. While the output is at-esl (the one in the request, or
   else the current one) managementd keeps it as `[comms] target-species` instead of moving it to
@@ -60,6 +64,13 @@ To upstream:
   `[comms] target-species` (any non-false-positive at 50% if empty), whatever `[trap]` says, and
   tc2-hat-comms runs `MigrateLegacyComms` at start. Needs go-config/0001 and
   `tc2-hat-controller/0001` (the emulator's guest patch 0006 applies on top of 0004). 
+- `tc2-hat-controller/0007-disable-the-trap-when-comms-stops.patch`: turning comms off, or changing
+  its output, leaves the trap disabled: the running simple/trap-control output drives the pin low or
+  sends DISABLE before tc2-hat-comms exits, and one that starts with comms disabled does it once.
+  Since `[trap] enabled` is gone, this is what turning the trap off does. Goes with 0005.
+- `tc2-hat-controller/0006-readme-comms-outputs.patch`: documents the tc2-hat-comms outputs and the
+  settings each uses (also docs/comms-outputs.md here). Describes the behaviour with 0001, 0005 and
+  go-config/0001.
 - `saltops/0001-managementd-socket-activation.patch`: for management-interface's socket activation (in v1.52.0;
   managementd started by `managementd.socket`, exiting when idle). Enables `managementd.socket`
   instead of keeping `managementd` running, and the delayed restart after an update stops

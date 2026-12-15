@@ -139,8 +139,8 @@ fn set_up(
 /// its software and config.json; in safe mode a possum below its confidence, or a species
 /// in neither list, changes nothing, a possum enables the trap and a kiwi disables it,
 /// overriding the possum; the trap's messages and the camera's commands become events;
-/// switched to armed, the trap is enabled and triggers on motion; turned off on the portal,
-/// it's disabled and a possum doesn't enable it.
+/// switched to armed, the trap is enabled and triggers on motion; with comms turned off,
+/// it's disabled.
 #[test]
 #[ignore = "needs a running emulator and API; run with `make e2e`"]
 fn portal_trap_settings_control_the_trap() -> anyhow::Result<()> {
@@ -199,17 +199,9 @@ fn portal_trap_settings_control_the_trap() -> anyhow::Result<()> {
     Trap::motion()?;
     wait_for_event("trapTriggered", start)?;
 
-    // Turned off on the portal: disabled, and a possum doesn't enable it.
-    let off =
-        PortalTrapSettings::armed().target(Species::Possum, Confidence::percent(80)).disabled();
-    set_portal_trap(&device, &off)?;
-    let mark =
-        wait_for_request("the trap to be disabled when turned off", mark, |m| m == "DISABLE")?;
-    classify(Species::Possum, Confidence::percent(95))?;
-    sleep(NO_CHANGE);
-    assert_eq!(enable_requests(mark)?, Vec::<String>::new(), "a possum with the trap turned off");
-
+    // Comms turned off: the trap is disabled.
     device.managementd.set_comms(CommsSettings::off())?;
+    wait_for_request("the trap to be disabled when comms is turned off", mark, |m| m == "DISABLE")?;
     Ok(())
 }
 

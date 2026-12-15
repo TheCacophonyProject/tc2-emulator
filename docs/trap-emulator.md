@@ -263,7 +263,7 @@ Later: real CPTV fixtures through the real recorder and classifier.
 In a new `crates/tc2-emu-e2e/tests/trap.rs`, with a `TrapClient` for the
 control API alongside the existing hardware client:
 
-1. **Connect**: with trap enabled on the API, the trap gets PING, the `.mpy`
+1. **Connect**: with comms enabled, the trap gets PING, the `.mpy`
    files and `config.json`, a COMMIT, a RESTART, then the time. A second
    connection with nothing changed uploads nothing and doesn't restart.
 2. **Armed**: ENABLE at startup, renewed each minute; stop `tc2-hat-comms` and
