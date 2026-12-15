@@ -92,6 +92,18 @@ impl Hardware {
         Ok(())
     }
 
+    /// Sets what the HAT's AHT20 sensor reads, as `None` leaves each as it is. tc2-hat-temp
+    /// samples it every 5 seconds in the emulator (once a minute on a camera).
+    pub fn set_aht20(
+        temperature_celsius: Option<f64>,
+        humidity_percent: Option<f64>,
+    ) -> anyhow::Result<()> {
+        send_json::<Value>(Client::new().patch(format!("{}/aht20", hardware_url())).json(
+            &json!({ "temperature_celsius": temperature_celsius, "humidity_percent": humidity_percent }),
+        ))?;
+        Ok(())
+    }
+
     /// Restores the RP2040's power if it has put itself to sleep until its alarm, as
     /// the firmware does for an audio only device, even with the Pi on. The agent can't
     /// reach it until then.

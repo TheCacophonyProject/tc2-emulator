@@ -273,6 +273,10 @@ replace_service tc2-hat-comms "tc2-hat-controller comms"
 # guest/patches/tc2-hat-controller/0005: at-esl's lockout "minutes" (the node's registers are in
 # minutes, and 1 is the least) are 20 seconds long, so the e2e tests don't wait a minute for each.
 printf '[Service]\nEnvironment=TC2_AT_ESL_MINUTE_SECONDS=20\n' > /etc/systemd/system/tc2-hat-comms.service.d/tc2-emu-lockout.conf
+# tc2-hat-temp reads the AHT20 once a minute; every 5 seconds here, so the e2e tests of
+# temperature and humidity reports (device_health) needn't wait a minute for each reading.
+mkdir -p /etc/systemd/system/tc2-hat-temp.service.d
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/tc2-hat-temp --sample-rate 5\n' > /etc/systemd/system/tc2-hat-temp.service.d/tc2-emu-sample-rate.conf
 # The trap's UART is QEMU's pci-serial (docker/entrypoint.sh). Raspberry Pi OS's 99-com.rules
 # links serial0 from the device tree's aliases, which QEMU's virt machine doesn't have, so
 # it links every ttyS* as serial0 and the last one wins. This one takes priority.

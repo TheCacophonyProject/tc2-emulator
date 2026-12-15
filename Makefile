@@ -161,7 +161,7 @@ E2E_HOST := http://host.docker.internal
 # The emulated RTC starts at this time of day (UTC; 00:00 is midday in NZ), so the
 # results don't depend on when the tests run.
 E2E_START_TIME ?= 00:00
-E2E_TESTS := new_device_setup rp2040_test_recording config_sync trap simple_output json_out at_esl power_mode classify scenes medium_power power_cycle
+E2E_TESTS := new_device_setup rp2040_test_recording config_sync trap simple_output json_out at_esl power_mode classify scenes medium_power device_health thermal_uploader power_cycle
 # cacophony-config-sync waits only 100ms after config changes, rather than 10s.
 # ssh, which the tests use to run commands in the guest, needs the user the container
 # runs as (the host user's id) to be in /etc/passwd.
@@ -190,7 +190,7 @@ e2e: build stubs api
 # Slowest first (from a run: trap 363s, at_esl 250s, power_cycle 199s, medium_power 110s,
 # classify 105s), so the short ones fill the gaps at the end. new_device_setup is claimed
 # first by worker 0 whatever its place here.
-E2E_SLOWEST_FIRST := trap at_esl power_cycle medium_power classify simple_output config_sync scenes rp2040_test_recording new_device_setup power_mode json_out
+E2E_SLOWEST_FIRST := trap at_esl power_cycle device_health medium_power classify thermal_uploader simple_output config_sync scenes rp2040_test_recording new_device_setup power_mode json_out
 # The same tests over JOBS emulators at once (default 3); see scripts/e2e-parallel.sh.
 JOBS ?= 3
 e2e-parallel: build stubs api
