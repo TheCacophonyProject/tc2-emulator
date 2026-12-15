@@ -34,10 +34,6 @@ up)
         mkdir -p "$ROOT/upstream"
         git clone -q https://github.com/TheCacophonyProject/cacophony-web "$CLONE"
     fi
-    # upstream-patches/cacophony-web, which the e2e tests need (the comms settings type, which
-    # the API's JSON schemas are made from), come off while the clone moves and go back on.
-    patches() { for p in "$ROOT"/upstream-patches/cacophony-web/*.patch; do echo "$p"; done; }
-    for p in $(patches); do git -C "$CLONE" apply --reverse --check "$p" 2>/dev/null && git -C "$CLONE" apply --reverse "$p"; done
     if [ "$(git -C "$CLONE" rev-parse HEAD)" != "$(git -C "$CLONE" rev-parse "$REF^{commit}" 2>/dev/null || true)" ]; then
         if [ -n "$(git -C "$CLONE" status --porcelain)" ]; then
             echo "warning: $CLONE has local changes, not moving it to $REF" >&2
@@ -46,7 +42,6 @@ up)
             git -C "$CLONE" checkout -q "$REF"
         fi
     fi
-    for p in $(patches); do git -C "$CLONE" apply "$p"; done
     mkdir -p "$ROOT/build"
     printf 'services:\n  server:\n    container_name: tc2-emulator-api\n' > "$OVERRIDE"
     echo "starting cacophony-web $(git -C "$CLONE" describe --tags --always) (log: $LOG)"

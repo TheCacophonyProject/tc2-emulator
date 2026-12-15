@@ -29,7 +29,7 @@ $(IMAGES)/real_ed25519:
 real-device.conf:
 	@echo "Copy real-device.conf.example to real-device.conf and fill it in." >&2; false
 
-REAL_BINS := $(addprefix build/guest/,managementd tc2-agent tc2-rp2040-logs tc2-hat-controller device-register tc2-tzlookup cacophony-config-utils)
+REAL_BINS := $(addprefix build/guest/,managementd tc2-agent tc2-rp2040-logs device-register tc2-tzlookup cacophony-config-utils)
 
 $(IMAGES)/tc2-real.img: $(SRC_IMG) $(IMAGES)/real_ed25519 real-device.conf scripts/prepare-image.sh scripts/guest-setup.sh builder/Dockerfile $(wildcard guest/*/*) $(wildcard guest/*/*/*) $(wildcard guest/salt/fakebin/*) $(REAL_BINS)
 	docker build -t tc2-emulator-builder builder
@@ -79,7 +79,7 @@ stubs: build/guest/tc2-agent build/guest/tc2-rp2040-logs build/guest/tc2-tzlooku
 # One build makes all three binaries; tc2-rp2040-logs is only used by the real-device image (the
 # emulated RP2040 has no SWD for it to read logs over). tc2-tzlookup is the timezone lookup
 # tc2-agent runs, needed by the real image as well as the emulator.
-build/guest/tc2-agent build/guest/tc2-rp2040-logs build/guest/tc2-tzlookup: scripts/build-tc2-agent.sh guest/versions/packages.txt $(wildcard guest/patches/tc2-agent/*.patch) | stubs-builder
+build/guest/tc2-agent build/guest/tc2-rp2040-logs build/guest/tc2-tzlookup: scripts/build-tc2-agent.sh guest/versions/packages.txt | stubs-builder
 	docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -e HOME=/tmp \
 		-e CARGO_HOME=/src/target/docker/cargo-home \
 		tc2-emu-stubs-builder /src/scripts/build-tc2-agent.sh /src/target/docker/tc2-agent-bin /src/target/docker/tc2-rp2040-logs-bin /src/target/docker/tc2-tzlookup-bin
@@ -96,18 +96,10 @@ build/host/tc2-firmware-emu: scripts/build-tc2-firmware-emu.sh guest/versions/pa
 		tc2-emu-stubs-builder /src/scripts/build-tc2-firmware-emu.sh $(HOST_TARGET) /src/target/docker/tc2-firmware-emu-bin
 	$(INSTALL) -D target/docker/tc2-firmware-emu-bin build/host/tc2-firmware-emu
 
-# Released tc2-hat-controller with guest/patches applied, until they're upstream.
-stubs: build/guest/tc2-hat-controller
-build/guest/tc2-hat-controller: scripts/build-tc2-hat-controller.sh guest/versions/packages.txt $(wildcard guest/patches/tc2-hat-controller/* guest/patches/go-config/*) | stubs-builder
-	docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -e HOME=/tmp \
-		-e GOCACHE=/src/target/docker/go-cache -e GOMODCACHE=/src/target/docker/go-mod \
-		golang:1.25-bookworm /src/scripts/build-tc2-hat-controller.sh /src/target/docker/tc2-hat-controller
-	$(INSTALL) -D -t build/guest target/docker/tc2-hat-controller
-
 # cacophony-config-utils (cacophony-config-sync), the pinned cacophony-config release with
-# guest/patches/go-config applied.
+# release.
 stubs: build/guest/cacophony-config-utils
-build/guest/cacophony-config-utils: scripts/build-cacophony-config-utils.sh guest/versions/packages.txt $(wildcard guest/patches/go-config/*) | stubs-builder
+build/guest/cacophony-config-utils: scripts/build-cacophony-config-utils.sh guest/versions/packages.txt | stubs-builder
 	docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -e HOME=/tmp \
 		-e GOCACHE=/src/target/docker/go-cache -e GOMODCACHE=/src/target/docker/go-mod \
 		golang:1.25-bookworm /src/scripts/build-cacophony-config-utils.sh /src/target/docker/cacophony-config-utils
@@ -118,7 +110,7 @@ build/guest/cacophony-config-utils: scripts/build-cacophony-config-utils.sh gues
 # pinned cacophony-config version (managementd's own go.mod has an older one) so that it
 # handles the trap settings, as for Sidekick.
 stubs: build/guest/managementd
-build/guest/managementd: scripts/build-managementd.sh guest/versions/packages.txt $(wildcard guest/patches/management-interface/* guest/patches/go-config/*) | stubs-builder
+build/guest/managementd: scripts/build-managementd.sh guest/versions/packages.txt | stubs-builder
 	docker run --rm -u $(shell id -u):$(shell id -g) -v $(CURDIR):/src -e HOME=/tmp \
 		-e npm_config_cache=/src/target/docker/npm-cache -e MANAGEMENT_INTERFACE_REF \
 		node:24-bookworm /src/scripts/build-managementd.sh ts /src/target/docker/managementd-src

@@ -52,7 +52,7 @@ classification is done or a deadline passes.
 4. **What is not held:** dbus, udev, tc2-hat-i2c/rtc/attiny, tc2-agent, thermal-recorder-py, timesyncd (never
    touch anything `Before=sysinit.target`).
 5. **Upstream.** The release is in classifier-pipeline (branch `classifier-startup-improvements`, PR into master). The hold (this helper and the NetworkManager drop-in) is
-   for saltops, which already installs thermal-recorder-py's units: `upstream-patches/saltops/0005`. The flag path
+   for saltops, which already installs thermal-recorder-py's units: `saltops (now upstream)`. The flag path
    is the contract between the two. The classifier release must reach devices first, or every medium-power boot
    waits for the full deadline.
 

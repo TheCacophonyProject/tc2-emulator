@@ -1,5 +1,5 @@
 # The saltops commit the image is brought up to, as a salt highstate would
-# (guest/salt/apply-salt.sh). It's the test branch at the commit
+# (guest/salt/apply-salt.sh). It's the dev branch at the commit
 # salt-version-info reflects, so its package pins are those of packages.txt.
 # Regenerate with scripts/update-versions.sh.
-commit 4300db84e362f9fb519b41bba847dfb79566717c
+commit f8f3b68fef0bc320680b28036b64ef71abe73295

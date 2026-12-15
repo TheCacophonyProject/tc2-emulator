@@ -1,13 +1,13 @@
-# test.tc2 from salt-version-info, updated 2026-12-02T22:01:30.630Z.
+# dev.tc2 from salt-version-info, updated 2026-12-15T23:08:47.065Z.
 # Regenerate with scripts/update-versions.sh. Versions in overrides.txt replace the channel's.
-cacophony-config 1.37.0
-classifier-pipeline 0.0.76
+cacophony-config 1.38.0
+classifier-pipeline 0.0.78
 device-register 1.8.0
-event-reporter 3.15.0
-management-interface 1.52.0
+event-reporter 3.15.1
+management-interface 1.53.0
 modemd 1.18.1
 rpi-net-manager 0.8.0
 salt-updater 0.10.1
-tc2-agent 0.14.0
-tc2-hat-controller 0.36.1
+tc2-agent 0.14.1
+tc2-hat-controller 0.37.0
 thermal-uploader 2.12.0

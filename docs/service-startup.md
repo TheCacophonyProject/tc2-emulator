@@ -34,7 +34,7 @@ and thermal-recorder-py, which aren't both up until ~44s.
    its Python start is ~7s of CPU under TCG.
 3. **Only managementd, tc2-hat-attiny and salt-minion wait for registration** (via
    `ConditionPathExists=/etc/salt/minion_id`), plus tc2-agent and cacophony-config-sync
-   now (emulator drop-in, upstream patches in `upstream-patches/`). Everything else starts at
+   now (emulator drop-in). Everything else starts at
    boot regardless.
 4. **Ordering is mostly coarse.** Only `tc2-hat-i2c` and `tc2-hat-rtc` say `Before=` the
    attiny unit. Services that call each other over D-Bus (org.cacophony.i2c, RTC, ATtiny,

@@ -139,9 +139,6 @@ install_release_deb() {
 # guest/versions/packages.txt, as saltops' cacophony.pkg_installed_from_github and
 # pkg_installed_from_pypi states do: release debs installed with dpkg, and
 # classifier-pipeline from PyPI into its venv.
-# guest/versions/classifier-pipeline-git.txt, if present, names a classifier-pipeline commit to
-# install instead (after salt, below), to test an upstream branch before it's released.
-classifier_commit=$(grep -v '^#' /tmp/tc2-emu-guest/versions/classifier-pipeline-git.txt 2>/dev/null | head -1)
 while read -r pkg version; do
     case $pkg in
     '' | '#'*) continue ;;
@@ -166,21 +163,15 @@ while read -r pkg version; do
     esac
     install_release_deb "$pkg" "$version"
 done < /tmp/tc2-emu-guest/versions/overrides.txt
-# Salt installs the PyPI version it pins, so the commit goes in after it. Its dependencies are
-# left as the PyPI version's.
-if [[ -n $classifier_commit ]]; then
-    /home/pi/.venv/classifier/bin/python3 -m pip install --no-cache-dir --force-reinstall --no-deps \
-        "git+https://github.com/TheCacophonyProject/classifier-pipeline.git@$classifier_commit"
-fi
 
 # thermal-recorder-py starts as soon as it can: after the root filesystem is writable, not
 # after local-fs.target (active ~8.8s into boot on a Pi Zero 2 W, waiting on the other
 # mounts) and systemd-modules-load, which it doesn't need. Its Python takes ~7.7s to start
 # and the stream from the RP2040 can't be handed to it before then, so in medium power mode
 # the first classification waits on this. It measured 3.6s earlier listening on a device.
-# This is upstream-patches/saltops/0004, which salt would otherwise put back. (A drop-in can't
+# This is saltops (now upstream), which salt would otherwise put back. (A drop-in can't
 # do it: an `After=` reset leaves local-fs.target in the unit's list.) It needs the retry
-# for the system bus in classifier-pipeline (classifier-pipeline-git.txt), as it can now start before
+# for the system bus in classifier-pipeline (released in pi-v0.0.78), as it can now start before
 # D-Bus does.
 recorder_unit=/etc/systemd/system/thermal-recorder-py.service
 grep -qx 'After=local-fs.target systemd-modules-load.service' "$recorder_unit" ||
@@ -250,9 +241,8 @@ echo "tc2-emu $EMU_DIR 9p trans=virtio,version=9p2000.L,ro,nofail 0 0" >> /etc/f
 # Run stubs from the share in place of services that need hardware: I2C goes to
 # the emulated devices in tc2-emu-hw, and tc2-agent-launcher runs the real tc2-agent
 # against an emulated RP2040.
-# tc2-hat-attiny and managementd run builds with guest/patches applied, managementd's
-# against the pinned go-config. cacophony-config-sync runs the build of go-config with guest/patches
-# applied, through a launcher that adds the emulator's sync delay.
+# managementd runs a build against the pinned go-config. cacophony-config-sync runs the build of
+# go-config, through a launcher that adds the emulator's sync delay.
 replace_service() {
     mkdir -p "/etc/systemd/system/$1.service.d"
     cat > "/etc/systemd/system/$1.service.d/tc2-emu.conf" <<EOF
@@ -266,12 +256,9 @@ EOF
 }
 replace_service tc2-hat-i2c tc2-hat-i2c-launcher
 replace_service tc2-agent tc2-agent-launcher
-replace_service tc2-hat-attiny "tc2-hat-controller attiny"
-# tc2-hat-controller with guest/patches (0004: the trap settings are in [trap]). Its
-# trap-control output talks to tc2-emu-trap over /dev/serial0.
-replace_service tc2-hat-comms "tc2-hat-controller comms"
-# guest/patches/tc2-hat-controller/0005: at-esl's lockout "minutes" (the node's registers are in
-# minutes, and 1 is the least) are 20 seconds long, so the e2e tests don't wait a minute for each.
+# at-esl's lockout "minutes" (the node's registers are in minutes, and 1 is the least) are 20
+# seconds long, so the e2e tests don't wait a minute for each.
+mkdir -p /etc/systemd/system/tc2-hat-comms.service.d
 printf '[Service]\nEnvironment=TC2_AT_ESL_MINUTE_SECONDS=20\n' > /etc/systemd/system/tc2-hat-comms.service.d/tc2-emu-lockout.conf
 # tc2-hat-temp reads the AHT20 once a minute; every 5 seconds here, so the e2e tests of
 # temperature and humidity reports (device_health) needn't wait a minute for each reading.
@@ -297,7 +284,7 @@ EOF
 # which runs openocd over SWD) has no SWD here. This stands in for openocd: it takes a couple of
 # seconds, as programming gets a hung chip running again it unfreezes the emulated one
 # (tc2-emu-hw's control API, on the host side of the guest's network), and succeeds. The rest of
-# the programmer is the real one (guest/patches/tc2-agent/0001 lets the agent run it).
+# the programmer is the real one (tc2-agent runs it).
 cat > /usr/local/bin/openocd <<'EOF'
 #!/bin/sh
 case "$*" in
@@ -357,7 +344,7 @@ else
 # The builds with guest/patches applied (see the Makefile's real-image target) go over
 # the packages' binaries. The units run them as they do the packages'; the emulator's
 # patches add flags (--emulated-rp2040-path, --sync-delay) that are off unless given.
-for bin in managementd tc2-agent tc2-rp2040-logs tc2-hat-controller device-register tc2-tzlookup cacophony-config-utils; do
+for bin in managementd tc2-agent tc2-rp2040-logs device-register tc2-tzlookup cacophony-config-utils; do
     install -m 755 "/tmp/tc2-real-bins/$bin" "/usr/bin/$bin"
 done
 # What the unit changes in upstream-patches do, until the packages' units have them (the
@@ -379,7 +366,7 @@ fi
 # releases it (classifier-pipeline's mediumpower/wakehold.py creates /run/tc2/wake-hold-release) or the
 # uptime deadline passes, so the classifier gets the CPU while it boots. Measured on a real Pi as ~4.5s sooner to
 # the first prediction by holding 19 services; NetworkManager alone gets most of it. Does nothing on other boots.
-# The same files as upstream-patches/saltops/0005 installs.
+# The same files as saltops (now upstream) installs.
 install -m 755 /tmp/tc2-emu-guest/bin/tc2-wake-profile-hold /usr/bin/tc2-wake-profile-hold
 mkdir -p /etc/systemd/system/NetworkManager.service.d
 {

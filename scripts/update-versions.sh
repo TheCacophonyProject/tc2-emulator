@@ -6,11 +6,11 @@
 # same versions. The image is updated to these before the emulator's patches are
 # applied (see guest-setup.sh and the build-*.sh scripts).
 # The channel is the salt `environment` grain without its `tc2-` prefix. The
-# emulator follows test, to try releases before they reach prod devices; the
+# emulator follows dev, to try releases before they reach prod devices; the
 # image's own grain is still tc2-prod, but there's no salt master to act on it.
 set -euo pipefail
 
-CHANNEL=${1:-test}
+CHANNEL=${1:-dev}
 URL=https://raw.githubusercontent.com/TheCacophonyProject/salt-version-info/main/salt-version-info.json
 OUT=$(dirname "$0")/../guest/versions/packages.txt
 # Versions pinned ahead of the channel, see the file.

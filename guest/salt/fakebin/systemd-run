@@ -1,10 +1,21 @@
 #!/bin/sh
-# Salt starts services with `systemd-run --scope systemctl start ...`: run that
-# (our systemctl is first in the PATH). Anything else, the delayed restarts
-# after an update, is for a running device.
-if [ "$1" = --scope ]; then
-    shift
-    exec "$@"
-fi
-echo "tc2-emu: systemd-run $*" >&2
-exit 0
+# Salt starts services with `systemd-run --scope systemctl start ...`, and runs package
+# changes as `systemd-run --scope --description ... apt-get ...`: run the command
+# (our systemctl is first in the PATH). Anything else, the delayed restarts after an
+# update, is for a running device.
+case "$1" in
+--scope) ;;
+*)
+    echo "tc2-emu: systemd-run $*" >&2
+    exit 0
+    ;;
+esac
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --scope | --quiet | --no-block | --collect) shift ;;
+    --description | --unit | --property | --setenv) shift 2 ;;
+    --description=* | --unit=* | --property=* | --setenv=*) shift ;;
+    *) break ;;
+    esac
+done
+exec "$@"

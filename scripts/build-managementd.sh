@@ -18,13 +18,6 @@ GO_CONFIG_VERSION=$(version cacophony-config)
 # A branch, tag or commit to build instead of the release.
 REF=${MANAGEMENT_INTERFACE_REF:-}
 
-# go-config at the pinned version with guest/patches/go-config applied, used for the build.
-patched_go_config() {
-    local dir=$1
-    git clone -q --depth 1 --branch "v$GO_CONFIG_VERSION" https://github.com/TheCacophonyProject/go-config "$dir"
-    git -C "$dir" apply /src/guest/patches/go-config/*.patch
-}
-
 STEP=${1:?usage: build-managementd.sh ts|go <dir> [<output>]}
 DIR=${2:?usage: build-managementd.sh ts|go <dir> [<output>]}
 
@@ -42,9 +35,7 @@ ts)
 go)
     OUT=${3:?usage: build-managementd.sh go <dir> <output>}
     cd "$DIR/management-interface"
-    git apply /src/guest/patches/management-interface/*.patch
-    patched_go_config "$DIR/go-config"
-    go mod edit -require "github.com/TheCacophonyProject/go-config@v$GO_CONFIG_VERSION" -replace "github.com/TheCacophonyProject/go-config=$DIR/go-config"
+    go mod edit -require "github.com/TheCacophonyProject/go-config@v$GO_CONFIG_VERSION"
     go mod tidy
     CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o "$OUT" \
         -ldflags "-s -w -X main.version=$VERSION+tc2-emu" ./cmd/managementd
