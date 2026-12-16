@@ -5,7 +5,7 @@
 # TC2_TARGET=emulator (the default) makes the image the emulator boots. TC2_TARGET=device
 # makes one to write to an SD card for a real TC2, to compare with the emulator: it has
 # the same software and the same changes, but none of what's for QEMU, and the builds
-# with guest/patches applied are installed over the packages' binaries instead of being
+# of the pinned releases are installed over the packages' binaries instead of being
 # run from the emulator's share. Everything that's emulator-only is in `if emulator`.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
@@ -297,7 +297,7 @@ replace_service managementd managementd
 # config pays that wait before a recording can be taken, so don't wait here. (Upstream
 # the exit is the simple way to reload its config, which several processes copy at
 # start; the restart is wasteful, as is its slow Python start, but not ours to change here.)
-# What upstream-patches/tc2-hat-controller/0002 does to the units: tc2-hat-i2c counts as
+# What tc2-hat-controller's change to the units does (upstream): tc2-hat-i2c counts as
 # started once it owns org.cacophony.i2c, and tc2-hat-rtc and tc2-hat-attiny order after it,
 # as both need it at start, and so does tc2-agent (it reads and writes the ATtiny over
 # it, not through tc2-hat-attiny). Without that, they raced it at boot: tc2-hat-rtc failed its
@@ -327,15 +327,14 @@ fi
 mkdir -p /etc/systemd/system/thermal-recorder-py.service.d
 printf '[Service]\nRestartSec=0\n' > /etc/systemd/system/thermal-recorder-py.service.d/tc2-emu.conf
 else
-# The builds with guest/patches applied (see the Makefile's real-image target) go over
-# the packages' binaries. The units run them as they do the packages'; the emulator's
-# patches add flags (--emulated-rp2040-path, --sync-delay) that are off unless given.
+# The builds of the pinned releases (see the Makefile's real-image target) go over
+# the packages' binaries.
 for bin in managementd tc2-agent tc2-rp2040-logs device-register tc2-tzlookup cacophony-config-utils; do
     install -m 755 "/tmp/tc2-real-bins/$bin" "/usr/bin/$bin"
 done
-# What the unit changes in upstream-patches do, until the packages' units have them (the
+# What the upstream unit changes do, until the packages' units have them (the
 # emulator does the same with the drop-ins above). The packages' own units stay as they are.
-# - tc2-hat-controller/0002: tc2-hat-i2c counts as started once it owns
+# - tc2-hat-controller: tc2-hat-i2c counts as started once it owns
 #   org.cacophony.i2c, and tc2-hat-rtc, tc2-hat-attiny and tc2-agent order after it.
 #   Measured on a real device (4 boots each): camera ready 1.0s sooner.
 mkdir -p /etc/systemd/system/tc2-agent.service.d
@@ -554,8 +553,8 @@ fi
 if emulator; then
 # Register with the test API rather than production. The group and name can be
 # set with tc2-emu.group= and tc2-emu.name= on the kernel command line. Runs the
-# patched device-register from the share, which starts the services that need a
-# registered device rather than rebooting, as the patched release's unit does.
+# device-register build from the share, which starts the services that need a
+# registered device rather than rebooting.
 cat > /usr/local/bin/tc2-emu-device-register <<EOF
 #!/bin/sh
 group=new
@@ -581,8 +580,8 @@ ExecStart=/usr/local/bin/tc2-emu-device-register
 EOF
 else
 # Register with the test API from real-device.conf, never production, with the
-# patched device-register, which starts the services that need a registered device
-# rather than rebooting, as the patched release's unit does. Without a test API the
+# device-register, which starts the services that need a registered device
+# rather than rebooting. Without a test API the
 # device stays unregistered and device-register is disabled, so that nothing contacts
 # the production API; everything that needs a registered device then doesn't run.
 if [[ -n ${API_URL:-} ]]; then

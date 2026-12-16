@@ -18,7 +18,7 @@ $(IMAGES)/base.qcow2: $(SRC_IMG) $(IMAGES)/id_ed25519 scripts/prepare-image.sh s
 
 # An image to write to an SD card for a real TC2, to compare it with the emulator (see
 # the README): the same image and changes, but none of what's for QEMU, and the builds
-# with guest/patches applied installed in place of the packages' binaries. Needs
+# builds of the pinned releases installed in place of the packages' binaries. Needs
 # real-device.conf, from real-device.conf.example, for the wifi and the test API.
 real-image: $(IMAGES)/tc2-real.img
 

@@ -3,8 +3,7 @@
 //! and events.
 //!
 //! The trap settings come from the portal through config sync into `[trap]`, which every
-//! output reads (guest/patches/tc2-hat-controller/0004; the release reads the species from
-//! `[comms]`, which nothing writes since go-config v1.37.0). `[comms]` turns the output on
+//! output reads (tc2-hat-controller reads the species from `[trap]`, as go-config v1.37.0 or later writes them). `[comms]` turns the output on
 //! and picks it, as Sidekick does. The durations and the trap's own config.json aren't on
 //! the portal; the tests set them on the device, as Sidekick does.
 //!

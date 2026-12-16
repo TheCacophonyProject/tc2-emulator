@@ -16,8 +16,7 @@ As built, where it differs from the design below:
   `ttyS*` as `serial0` on QEMU's virt machine (no device-tree aliases), so
   `guest-setup.sh` adds a rule with a higher link priority for the PCI one.
 - No `raspi-gpio` shim is needed: it exits 0 in the guest.
-- The emulator runs `tc2-hat-comms` from the build with `guest/patches` (a
-  `replace_service` drop-in), as the package's reads the species from `[comms]`.
+- The emulator runs the packaged `tc2-hat-comms`, which reads `[trap]`.
 - The model follows spool-py's `run_sequence` (src/util.py): it reads `config.json` when
   it starts (`observation_mode`, `spool_reset_delay_minutes`,
   `manual_mode_timeout_minutes`, `motion_message_gap`, `cage_doors`,

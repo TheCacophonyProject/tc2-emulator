@@ -7,7 +7,7 @@
 # With a third argument, `device`, it makes an image to write to an SD card for a real
 # TC2 instead, with the same software and changes but none of what's for QEMU (see
 # guest-setup.sh), as <outdir>/tc2-real.img. That takes <outdir>/real_ed25519.pub, the
-# wifi and test API in $REAL_CONF (real-device.conf), and the builds with guest/patches
+# wifi and test API in $REAL_CONF (real-device.conf), and the builds of the pinned releases
 # applied from build/guest (see the Makefile).
 #
 # Runs inside the builder container (see builder/Dockerfile). The source image is

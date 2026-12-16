@@ -13,8 +13,7 @@
 //! low power off and instant classify on. Tests here describe behaviour that is arguably
 //! a gap, and say so; if they fail after a deliberate change, update them.
 //!
-//! The sync tests need go-config with guest/patches/go-config/0009 (built into the
-//! emulator by `make stubs`).
+//! The sync tests need go-config v1.37.0 or later (the dev channel has it).
 //!
 //! Needs a freshly started emulator and the Cacophony API; run with `make e2e`.
 

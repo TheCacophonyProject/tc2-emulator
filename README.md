@@ -82,7 +82,7 @@ flowchart LR
     crates["crates/ Rust workspace"] --> stubs["make stubs<br/>stubs-builder container"]
     versions["guest/versions/packages.txt, saltops.txt<br/>salt's released versions and states"] --> image
     versions --> stubs
-    hatsrc["tc2-agent, tc2-hat-controller<br/>(hat-controller + guest/patches)"] --> stubs
+    hatsrc["tc2-agent, tc2-firmware<br/>(pinned releases)"] --> stubs
     fixtures["fixtures/*.cptv<br/>fetched, not committed"] --> stubs
     stubs --> build[("build/guest: aarch64, shared over 9p<br/>build/host: Docker host's arch")]
 ```
@@ -186,7 +186,7 @@ software and changes (`scripts/guest-setup.sh` with `TC2_TARGET=device`): the pi
 package versions, the saltops highstate, the purges, the logrotate and `managementd`
 socket-activation changes, and the same services disabled. It keeps the Pi's own kernel,
 boot partition and first-boot rootfs expansion, and leaves out everything for QEMU. The
-builds (the releases, with `guest/patches` applied where there are any), are installed over the
+builds (the pinned releases) are installed over the
 packages' binaries in `/usr/bin`.
 
 1. `cp real-device.conf.example real-device.conf` and fill it in: the wifi network, and a
@@ -286,7 +286,7 @@ The Rust workspace in `crates/` stands in for the TC2 HAT:
   midday in NZ) so the tests don't depend on the time of day they run at.
 - A peripheral is on the HAT's UART: `tc2-emu-uart` (docs/uart-emulator.md) in the
   container, connected to a QEMU `pci-serial` UART that is the guest's `/dev/serial0`, so
-  `tc2-hat-comms` (built with `guest/patches/tc2-hat-controller`) runs its outputs against
+  `tc2-hat-comms` runs its outputs against
   it unchanged. What's plugged in is chosen through its control API (`localhost:9200`,
   `PUT /device`):
   - a trap (the default, docs/trap-emulator.md), for trap-control: tc2-hat-comms uploads
@@ -326,26 +326,18 @@ GPIO comes from `gpio-mockup` (see `guest/gpio-mockup/`): one chip at base 0, so
 `/sys/kernel/debug/gpio-mockup/gpiochip*/<line>` (the directory is `gpiochip1`, not
 the sysfs `gpiochip0`). For example, the ATtiny signals the Pi by pulling GPIO16 low.
 
-## Patched device software
+## Built device software
 
-Fixes the emulator needs before they're upstream live in `guest/patches/`.
-`make stubs` builds the upstream version with them applied, and the guest runs
-that build for the affected service only. Released software is patched at the
-version in `guest/versions/packages.txt`, so it matches the rest of the image:
+Everything the guest runs is an upstream release; nothing is patched. `make stubs` builds
+the pinned releases for the guest where the package's binary can't be used as is:
 
 - `tc2-agent` (`scripts/build-tc2-agent.sh`) and `tc2-firmware`
-  (`scripts/build-tc2-firmware-emu.sh`) are unpatched releases, as the emulator support
+  (`scripts/build-tc2-firmware-emu.sh`): the emulator support
   (`tc2-agent --emulated-rp2040-path <path>`, which talks to an emulated RP2040 over a socket
   instead of SPI and GPIO, and the `tc2-firmware-emu` build on the mocked HAL) is upstream.
   The firmware is the release the pinned tc2-agent ships (its release workflow sets the
   version), which is what the agent expects the RP2040 to report.
-- `tc2-hat-controller`, for `tc2-hat-attiny`: if GPIO16 can't be set up with a
-  pull-up, set it up without one rather than reading an unopened pin, which always
-  reads low and looks like a constant signal from the ATtiny. Off a real Pi,
-  periph's sysfs GPIO driver can't set pulls. Its version reports as `<version>+tc2-emu`.
-  It's built with the ATtiny firmware version its release workflow sets, which
-  `tc2-emu-hw` must report (`FIRMWARE_VERSION` in `attiny.rs`).
-- `device-register` (`scripts/build-device-register.sh`, v1.8.0, ahead of the salt channel via `guest/versions/overrides.txt`): after
+- `device-register` (`scripts/build-device-register.sh`, the pinned release): after
   registering, `--start-services` starts what a reboot would, rather than
   rebooting. That's the services systemd skipped at boot because the device wasn't
   registered (they need `/etc/salt/minion_id`), and those waiting to restart after
@@ -365,8 +357,7 @@ do), then uses managementd's HTTP API as Sidekick or the web UI would.
 renamed into the user's group, and that a test recording reaches the API.
 `config_sync` checks cacophony-config-sync carries the power mode, recording window
 and audio recording mode from the web portal to the device and back. It needs
-go-config v1.37.0 or later (pinned in `guest/versions/overrides.txt` until a salt
-channel has it): older ones keep using the old device's credentials after reregistering. The tests share the one device, so `make e2e`
+go-config v1.37.0 or later (the dev channel has it): older ones keep using the old device's credentials after reregistering. The tests share the one device, so `make e2e`
 runs them in turn, `new_device_setup` first (`E2E_TESTS` in the Makefile).
 
 `trap` covers tc2-hat-comms controlling the emulated trap: portal trap settings (safe,

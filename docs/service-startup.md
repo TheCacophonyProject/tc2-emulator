@@ -125,7 +125,7 @@ tc2-agent's 2s dbus retries) and so shorten time-to-frames, not lengthen it; tha
 ## Status of the proposed edges (2026-11-24)
 
 - **1 and 2, for the I2C chain only:** `tc2-hat-i2c` is `Type=dbus`; `tc2-hat-rtc` and `tc2-hat-attiny`
-  are `After=`/`Wants=` it. Upstream patch `upstream-patches/tc2-hat-controller/0002`; emulator drop-ins
+  are `After=`/`Wants=` it. Upstream in tc2-hat-controller; emulator drop-ins
   in `guest-setup.sh`. On a fresh boot tc2-hat-rtc starts 0.1s after i2c owns its name and finds the RTC
   first time; the boot journal has none of "dbus service not available", "Error checking for PCF8563",
   "Failed to initialize attiny" or "Stopping tc2-agent". Boot 34.2s (7.5 kernel + 26.7 userspace), no
@@ -135,8 +135,7 @@ tc2-agent's 2s dbus retries) and so shorten time-to-frames, not lengthen it; tha
   multi-user.target and attiny after it; ordering them would delay the agent on every boot). Whether the
   agent fails and restarts on a registered device's boot because attiny isn't up yet needs measuring with
   a reboot of a registered emulator.
-- **4:** `guest/patches/tc2-hat-controller/0002-attiny-wait-for-i2c-service-before-reprogramming.patch`
-  (built into the emulator's tc2-hat-controller). Unit-tested, and checked live on 2026-11-24: with
+- **4:** the tc2-hat-controller change to wait for the I2C service before reprogramming (now upstream). Unit-tested, and checked live on 2026-11-24: with
   `tc2-hat-i2c` made unstartable (a drop-in with `ExecStartPre=/bin/false`) and tc2-hat-attiny
   restarted, it logged "Waiting for the I2C service" repeatedly and did not stop tc2-agent or
   tc2-hat-comms or touch the firmware; both stayed active. Once i2c was restored it connected

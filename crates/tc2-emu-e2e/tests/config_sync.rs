@@ -4,8 +4,8 @@
 //!
 //! Needs a freshly started emulator and the Cacophony API; run with `make e2e`.
 //!
-//! The emulator runs cacophony-config-sync with guest/patches/go-config (comms syncing),
-//! and managementd built against them. Without them: after Sidekick reregisters
+//! The emulator runs the channel's cacophony-config-sync (comms syncing),
+//! and managementd built against the same go-config. Without them: after Sidekick reregisters
 //! the device it syncs as the old device until it restarts, so these tests time
 //! out; battery settings from the portal have no effect, and "Auto-detect" never
 //! reaches the device; invalid settings from the portal are written to the
